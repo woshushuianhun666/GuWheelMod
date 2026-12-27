@@ -1,0 +1,20 @@
+# 编译产物与临时目录
+bin/
+obj/
+.godot/
+_out*/
+_r*
+_tts_tmp/
+*.user
+*.suo
+# 备份件
+*.bak
+*.bak_*
+*.locked*
+*.pending_*
+# 大资源（走 Release/创意工坊）
+*.pck
+*.pdb
+*.dll
+*.exe
+Voice/

@@ -1,0 +1,17 @@
+{
+  "id": "GuWheelMod",
+  "name": "蛊界转盘（独立）",
+  "author": "Qianwen",
+  "description": "开局转盘定命数：寿元/才情/道心/道德/资质/天意；F9 命数属性框；资质决定真元上限。独立于角色模组，按角色类名识别（默认 wujimozun，可在游戏存档目录 guwheel_chars.json 里改名单）。",
+  "version": "v1.0.0",
+  "has_pck": true,
+  "has_dll": true,
+  "min_game_version": "0.113.0",
+  "dependencies": [
+    {
+      "id": "STS2-RitsuLib",
+      "min_version": "0.6.0"
+    }
+  ],
+  "affects_gameplay": true
+}

@@ -1,0 +1,83 @@
+<Project Sdk="Godot.NET.Sdk/4.5.1">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RootNamespace>GuWheelMod</RootNamespace>
+    <AssemblyName>GuWheelMod</AssemblyName>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <!-- ★2026-12-14 第41轮：模组配置系统改用强类型 RitsuLib（弃用 GuRitsuBridge 纯反射）。
+         RitsuLib 装在本机游戏 mods 目录，需跨盘引用；如换机器改这一处即可。
+         ★★2026-12-15 修正：本地 mods\STS2-RitsuLib 是 0.6.18，已被 Steam 工坊版 0.6.23 判为
+         "低版本"而停用（godot.log:304），游戏实际加载的是工坊那份。原先引用被停用的 0.6.18，
+         导致运行时报 'STS2-RitsuLib.Settings, Version=0.6.18.0' 找不到。
+         现改指向实际生效的工坊版，兼容层按日志里的 api-compat baseline 用 0.114.0。 -->
+    <RitsuLibRoot Condition="'$(RitsuLibRoot)' == ''">E:\Users\15821\Desktop\steamapps\workshop\content\2868840\3747602295\</RitsuLibRoot>
+    <RitsuLibApiVersion Condition="'$(RitsuLibApiVersion)' == ''">0.114.0</RitsuLibApiVersion>
+    <!-- ★R1121 工坊合规构建：-p:WorkshopBuild=true 时编译器符号 WORKSHOP_BUILD 生效，
+         GuSeerBridge 的「内嵌/LoadFrom 加载外部 seer 程序集」整段编译掉（Steam rule 2 + rule 3）。 -->
+    <DefineConstants Condition="'$(WorkshopBuild)' == 'true'">$(DefineConstants);WORKSHOP_BUILD</DefineConstants>
+  </PropertyGroup>
+
+  <!-- ★2026-12-21：Godot 会把 BaseIntermediateOutputPath 指到 .godot/mono/temp/obj，
+       它自己生成的 AssemblyInfo.cs 会被默认 Compile 通配再吃一遍 → CS0579 特性重复。
+       这几个目录一律排除（根 obj 与 .godot 缓存都不是源码）。 -->
+  <ItemGroup>
+    <Compile Remove=".godot\**" />
+    <Compile Remove="obj\**" />
+    <Compile Remove="build\**" />
+    <Compile Remove="bin\**" />
+  </ItemGroup>
+
+  <!-- ★R627：把外部程序集作为**嵌入资源**打进 GuWheelMod.dll —— 玩家没装外部模组也能跑，
+       运行时不落盘、不需要用户装任何东西（GuSeerBridge 会用 Assembly.Load(byte[]) 起它）。 -->
+  <ItemGroup>
+    <EmbeddedResource Include="libs\seer_embed.dll" LogicalName="GuWheelMod.Embed.seer.dll"
+                      Condition="'$(WorkshopBuild)' != 'true'" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="sts2">
+      <HintPath>$(MSBuildProjectDirectory)\libs\sts2.dll</HintPath>
+      <Private>false</Private>
+    </Reference>    <Reference Include="0Harmony">
+      <HintPath>$(MSBuildProjectDirectory)\libs\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- RitsuLib 五个程序集：运行时由框架自身提供，故一律 Private=false 不打进产物 -->
+    <Reference Include="STS2-RitsuLib">
+      <HintPath>$(RitsuLibRoot)compat\$(RitsuLibApiVersion)\STS2-RitsuLib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="STS2-RitsuLib.Runtime">
+      <HintPath>$(RitsuLibRoot)compat\$(RitsuLibApiVersion)\STS2-RitsuLib.Runtime.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="STS2-RitsuLib.Shared">
+      <HintPath>$(RitsuLibRoot)shared\STS2-RitsuLib.Shared.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="STS2-RitsuLib.Ui">
+      <HintPath>$(RitsuLibRoot)shared\STS2-RitsuLib.Ui.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="STS2-RitsuLib.Settings">
+      <HintPath>$(RitsuLibRoot)shared\STS2-RitsuLib.Settings.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CopyCustomOutput" AfterTargets="Build">
+    <ItemGroup>
+      <OutputDlls Include="$(OutputPath)\$(AssemblyName).dll" />
+      <OutputDlls Include="$(OutputPath)\$(AssemblyName).pdb" />
+    </ItemGroup>
+    <MakeDir Directories="$(MSBuildProjectDirectory)\build" />
+    <Copy SourceFiles="@(OutputDlls)" DestinationFolder="$(MSBuildProjectDirectory)\build" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\mod_manifest.json"
+          DestinationFiles="$(MSBuildProjectDirectory)\build\$(AssemblyName).json"
+          Condition="Exists('$(MSBuildProjectDirectory)\mod_manifest.json')" />
+  </Target>
+
+</Project>
