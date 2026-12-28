@@ -322,6 +322,10 @@ public static class GuWheelModInitializer
         //   进局仍是 Ascension: 10（L11383）—— 那一刻角色统计 MaxAscension 已回落到 10。
         //   Prefix 在方法体前把选中档位写进该角色 MaxAscension，Min 两侧对齐 ⇒ 进局即 30。
         "GuAscCapBeginRunLocalPatch",
+        // ★R1162（2026-12-28）：中文控制台桥——接管「ModelDb 没就绪就写死 54 卡/8 怪预设表」那一步，
+        //   让控制台里能看到/使用我们 14 幕的幕内怪物与尊者怪物（实体补丁在 GuConsoleBridge.cs，
+        //   因为目标是第三方模组类型，只能手工 Patch；这里登记的只是挂在本体 NDevConsole._Ready 的入口）。
+        "GuConsoleBridgeDevConsoleReady",
         // ★R1115（2026-12-27）：多人局共享上限 StartRunLobby.UpdateMaxSharedAscension。
         //   原版取 Players.Min(各自 MaxMultiplayerAscension)，单人链的补丁完全覆盖不到，
         //   所以多人房选 30 也会回到 10。Postfix 在全员模组端时抬到 30 并还原房主档位。
@@ -942,6 +946,10 @@ public static class GuWheelModInitializer
                 }
             }
             Log.Info($"GuWheelMod [分组恢复 group={RestoreGroup}] 补丁类: 成功 {ok} / 失败 {fail} / 停用 {skipped}");
+            // ★R1162：中文控制台数据桥。控制台的 ModelDb 未就绪时会永久退回「54 卡/8 怪」的预设表，
+            //   导致我们 14 幕的怪物、尊者、幕名一只都进不去。这里在启动期就把它的 Initialize 闸门接管，
+            //   抛异常 → 静默跳过（没装控制台也走这条路，不会多一行错误）。
+            try { GuWheelMod.GuConsoleBridge.Apply(); } catch (Exception cbe) { Log.Info("[蛊界·控制台桥] 启动期挂载异常: " + cbe.Message); }
             GuZhenRenWujiGuzhenrenChar.GuStartupClock.Mark("分组补丁装完");
             // ★R997：天机层整树接线（表→运行时→桥→三志→日记→当场）。
             //   以前七层全是离线交付件，玩家一句都听不到；这里一次接上。
