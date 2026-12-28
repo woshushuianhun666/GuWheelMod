@@ -105,18 +105,68 @@ internal static class GuSanYuanGrant
     internal static void OnCardPlayed(Player? p)
     {
         if (GuTianYiRelic.HeldBy(p))
-            _ = GuRenDingRelicGrant.GrantAsync(p!, GuTianYiRelic.TianYiOnPlay, 0m);
+            Fire(p!, GuTianYiRelic.TianYiOnPlay, 0m, "出牌");
         if (GuRenYiShiRelic.HeldBy(p))
-            _ = GuRenDingRelicGrant.GrantAsync(p!, 0m, GuRenYiShiRelic.RenYiOnPlay);
+            Fire(p!, 0m, GuRenYiShiRelic.RenYiOnPlay, "出牌");
     }
 
     /// <summary>进层 / 奖励 / 药水：天意 +7，人意 +3。</summary>
     internal static void OnReward(Player? p)
     {
         if (GuTianYiRelic.HeldBy(p))
-            _ = GuRenDingRelicGrant.GrantAsync(p!, GuTianYiRelic.TianYiOnReward, 0m);
+            Fire(p!, GuTianYiRelic.TianYiOnReward, 0m, "进层/奖励/药水");
         if (GuRenYiShiRelic.HeldBy(p))
-            _ = GuRenDingRelicGrant.GrantAsync(p!, 0m, GuRenYiShiRelic.RenYiOnReward);
+            Fire(p!, 0m, GuRenYiShiRelic.RenYiOnReward, "进层/奖励/药水");
+    }
+
+    /// <summary>
+    /// ★R1151 开战保底：持有天意/人意遗物，战斗一开始就先把 buff 挂上。
+    ///
+    /// 起因（2026-12-28 用户实测）：「天意遗物描述全是代码，而且没有给我天意 BUFF」。
+    /// 根因两条：①「天意」「人意」两件遗物当时**没有本地化条目**（只有「天意侵蚀」有），
+    /// 悬停直接把 key 显示出来；②buff 只在「出牌 / 进层 / 奖励 / 药水」时发放，
+    /// 靠 `_ = GrantAsync(...)` 发射后不管 —— 没有战斗态（Creature 不在场）时 Apply 会失败，
+    /// 而失败被 async 吞掉，日志一行都不留，玩家看到的就是「拿了遗物、什么都没给」。
+    ///
+    /// 现在：开战先按「每张牌同值」挂一次（天意 3 / 人意 7），保证 buff 图标从第 1 回合就在场；
+    /// 之后每次出牌、进层照旧累加。发放全程 try/catch + 锚点日志，失败一定能在 godot.log 看到。
+    /// </summary>
+    internal static void OnCombatStart(Player? p)
+    {
+        if (GuTianYiRelic.HeldBy(p))
+            Fire(p!, GuTianYiRelic.TianYiOnPlay, 0m, "开战保底");
+        if (GuRenYiShiRelic.HeldBy(p))
+            Fire(p!, 0m, GuRenYiShiRelic.RenYiOnPlay, "开战保底");
+    }
+
+    /// <summary>
+    /// 发放并打锚点日志。**必须用 async void + 内部 try/catch**：
+    /// 原写法 `_ = GrantAsync(...)` 是「发射后不管」，异步体里抛出的异常没人接，等于静默失败。
+    /// </summary>
+    private static async void Fire(Player p, decimal tianYi, decimal renYi, string why)
+    {
+        try
+        {
+            await GuRenDingRelicGrant.GrantAsync(p, tianYi, renYi);
+            GD.Print("[蛊界三元] " + why + "：天意 +" + tianYi + " / 人意 +" + renYi + " 已发放");
+        }
+        catch (Exception e) { GD.PrintErr("[蛊界三元] " + why + " 发放失败: " + e); }
+    }
+}
+
+/// <summary>战斗开始：三元的 buff 保底挂上（见 GuSanYuanGrant.OnCombatStart 的注释）。</summary>
+[HarmonyPatch(typeof(Hook), nameof(Hook.BeforeCombatStart))]
+internal static class GuSanYuanCombatStartPatch
+{
+    [HarmonyPostfix]
+    private static void AfterStart(IRunState runState, MegaCrit.Sts2.Core.Combat.ICombatState? combatState)
+    {
+        try
+        {
+            var me = combatState is null ? LocalContext.GetMe(runState) : LocalContext.GetMe(combatState);
+            GuSanYuanGrant.OnCombatStart(me);
+        }
+        catch (Exception e) { GD.PrintErr("[蛊界三元] 开战挂 buff 失败: " + e.Message); }
     }
 }
 
