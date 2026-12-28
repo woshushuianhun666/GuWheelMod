@@ -470,7 +470,21 @@ internal static class GuZunzheHandDrawn
             sf.SetAnimationLoop(action, isIdle);
         }
         if (sf.HasAnimation("default")) sf.RemoveAnimation("default");
-        if (!sf.HasAnimation("idle")) return null;
+        if (!sf.HasAnimation("idle"))
+        {
+            // ★R1158：皮肤包缺 idle 段时不再整只丢回本体骨骼（实测唯一一例：RW_0170 白沧水 role=bcs_4273，
+            //   该皮肤只出了 attack1 的 125 张帧，skin.json 里写的 idle/attack2 磁盘上没有）。
+            //   口径：拿第一个有帧的段的首帧当静态待机 —— 还是我方美术，只是不动。
+            string[] names = sf.GetAnimationNames();
+            if (names.Length == 0) return null;
+            string first = names[0];
+            SpriteFrames idleOnly = new SpriteFrames();
+            if (sf.GetFrameCount(first) > 0) idleOnly.AddFrame("idle", sf.GetFrameTexture(first, 0), 1.0f);
+            if (idleOnly.GetFrameCount("idle") == 0) return null;
+            idleOnly.SetAnimationLoop("idle", true);
+            Log.Warn("[尊者手绘] 磁盘帧集 " + role + " 无 idle 段，用 " + first + " 首帧当静态待机");
+            return idleOnly;
+        }
         Log.Info("[尊者手绘] 磁盘帧集 " + role + " 已构建：" + sf.GetAnimationNames().Length + " 段");
         return sf;
     }
