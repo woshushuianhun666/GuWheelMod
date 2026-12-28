@@ -21,15 +21,14 @@ public abstract class GuPersonMonsterBase : GuSeer54MonsterBase
     /// <summary>不召唤同门（否则会召出修士/尊者，抢戏）。</summary>
     protected override bool SummonAllies => false;
 
-    /// <summary>皮肤：装机 SkinSwitcher 皮肤的 role；没有则回退本体骨骼（不依赖外部模组资源）。</summary>
-    protected override string SpineScene
-    {
-        get
-        {
-            string role = GuPersonData.SkinOf(GetType().Name);
-            return role.Length > 0 ? role : GuPersonRank.FallbackScene(GetType().Name);
-        }
-    }
+    /// <summary>
+    /// 皮肤 role 只喂给 GuZunzheHandDrawn（它按 role 找帧、换掉立绘）；
+    /// ★R1155 修正：SpineScene 本身必须是**本体真有的**骨骼名。
+    ///   旧写法在 role 非空时把 role 直接当骨骼名（creature_visuals/xsz_4529），该场景不存在
+    ///   ⇒ Instantiate 抛异常 ⇒ 玩家在蛊界第 2 幕看到的是本体的占位怪（奥提斯那套）。
+    ///   实测日志：`[尊者手绘] 磁盘帧目录不可用: xsz_4529` → `继续用本体骨骼`。
+    /// </summary>
+    protected override string SpineScene => GuPersonRank.FallbackScene(GetType().Name);
 
     /// <summary>常驻机制包：按「类名 + 修为」稳定抽签（修为≥7 抽 2 条，否则 1 条）。</summary>
     protected override IReadOnlyList<string>? PassiveOverride

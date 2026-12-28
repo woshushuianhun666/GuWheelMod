@@ -344,17 +344,82 @@ internal static class GuZunzheHandDrawn
         catch { return null; }
     }
 
+    // ── ★R1155：帧的第二来源 —— 装机 SkinSwitcher 的皮肤包 ──────────────
+    //   人物池 475 位的 role 是 SkinSwitcher 的皮肤 slug（例：xsz_4529），原装帧在
+    //     mods\SkinSwitcher\data\skins\<role>_hand\frames\*.png
+    //   我们此前只把 66 套复制进 ZunzheFrames\<role>，其余 441 位查不到帧
+    //   ⇒ 回退本体骨骼（蛊界第 2 幕里那两只就成了本体怪的皮——玩家报「用了奥提斯的皮肤」）。
+    //   这里补一条回退链：ZunzheFrames\<role> → 各皮肤包 <role>_hand\frames。
+    private static List<string>? _skinRoots;
+    private static List<string> SkinRoots()
+    {
+        if (_skinRoots is not null) return _skinRoots;
+        var roots = new List<string>();
+        try
+        {
+            string loc = typeof(GuZunzheHandDrawn).Assembly.Location;
+            string? mods = Path.GetDirectoryName(Path.GetDirectoryName(loc ?? ""));
+            if (!string.IsNullOrEmpty(mods))
+            {
+                string p0 = Path.Combine(mods!, "SkinSwitcher", "data", "skins");
+                if (Directory.Exists(p0)) roots.Add(p0);
+                // 同级模组自带的 data\skins（皮肤包独立成 mod 时）
+                try
+                {
+                    foreach (string d in Directory.EnumerateDirectories(mods!))
+                    {
+                        string p = Path.Combine(d, "data", "skins");
+                        if (Directory.Exists(p) && !roots.Contains(p)) roots.Add(p);
+                    }
+                }
+                catch { }
+                // Steam 工坊订阅版：steamapps\workshop\content\2868840\<id>\data\skins
+                try
+                {
+                    string? game = Path.GetDirectoryName(mods!);
+                    string? steamapps = Path.GetDirectoryName(game ?? "");
+                    if (!string.IsNullOrEmpty(steamapps))
+                    {
+                        string ws = Path.Combine(steamapps!, "workshop", "content", "2868840");
+                        if (Directory.Exists(ws))
+                            foreach (string d in Directory.EnumerateDirectories(ws))
+                            {
+                                string p = Path.Combine(d, "data", "skins");
+                                if (Directory.Exists(p) && !roots.Contains(p)) roots.Add(p);
+                            }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        _skinRoots = roots;
+        if (roots.Count == 0) Log.Warn("[尊者手绘] 未发现皮肤包目录，人物池只能借本体骨骼");
+        else Log.Info("[尊者手绘] 皮肤包目录 " + roots.Count + " 个");
+        return roots;
+    }
+
     private static SpriteFrames? TryLoadDiskFrames(string role)
     {
         if (DiskFramesCache.TryGetValue(role, out SpriteFrames? cached)) return cached;
         SpriteFrames? sf = null;
         try
         {
+            var cands = new List<string>();
             string? root = DiskFramesRoot();
-            if (root != null)
+            if (root != null) cands.Add(Path.Combine(root, role));
+            foreach (string sr in SkinRoots())
             {
-                string dir = Path.Combine(root, role);
-                if (Directory.Exists(dir)) sf = BuildFramesFromDir(dir, role);
+                cands.Add(Path.Combine(sr, role + "_hand", "frames"));
+                cands.Add(Path.Combine(sr, role, "frames"));
+                cands.Add(Path.Combine(sr, role + "_hand"));
+                cands.Add(Path.Combine(sr, role));
+            }
+            foreach (string dir in cands)
+            {
+                if (!Directory.Exists(dir)) continue;
+                sf = BuildFramesFromDir(dir, role);
+                if (sf != null) { Log.Info("[尊者手绘] 帧目录命中 " + role + " → " + dir); break; }
             }
         }
         catch (Exception ex)
