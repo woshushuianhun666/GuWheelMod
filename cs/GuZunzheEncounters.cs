@@ -50,6 +50,9 @@ internal static class GuZunzheEncounterPatch
     /// <summary>重入闸门：补丁内部会碰 ModelDb / GuModSettings，防重入。</summary>
     private static bool _running;
 
+    /// <summary>每个幕只打一次「BOSS 池接管」日志（getter 每帧都可能被读，不能刷屏）。</summary>
+    private static readonly HashSet<string> _loggedActs = new();
+
     [HarmonyPostfix]
     private static void Postfix(ActModel __instance, ref IEnumerable<EncounterModel> __result)
     {
@@ -66,8 +69,9 @@ internal static class GuZunzheEncounterPatch
             //   不会混进普通怪物房，所以这里放宽到全部幕是安全的。
             // ★R673（用户 2026-12-22 拍板）：默认只在**蛊界地图第 2 幕到最后一幕**的 Boss 池出尊者，
             //   原版幕一律不出。allMaps=true 时才放开到全部幕（含原版）。
+            bool isGuAct = __instance is GuWheelMod.GuTemplateAct && __instance.Index >= 1;
             bool allMaps = GuModSettings.ZunzheAllMaps;
-            if (!allMaps && !( __instance is GuWheelMod.GuTemplateAct && __instance.Index >= 1 )) return;
+            if (!allMaps && !isGuAct) return;
 
             // 开关默认开；想临时关掉改 user://gu_settings.json 里的 zunzhe_boss = false
             if (!GuModSettings.ZunzheBossEnabled) return;
@@ -80,7 +84,27 @@ internal static class GuZunzheEncounterPatch
             var list = __result.ToList();
             foreach (var e in extra)
                 if (!list.Any(x => x.Id == e.Id)) list.Add(e);
+
+            // ★R1163（2026-12-28 用户实测「第二层 BOSS 是知识恶魔」）：
+            //   旧实现只「追加」，本体再 `_rooms.Boss = rng.NextItem(AllBossEncounters)`（ActModel.cs:393）
+            //   从「模板幕自带 BOSS + 十尊者」的混合池里随机抽 ⇒ 有概率抽回本体 BOSS。
+            //   用户口径：蛊界专属图的固定 BOSS 就是尊者 BOSS。⇒ 蛊界幕里把模板幕的 boss 遭遇战
+            //   从返回值里剔掉（AllBossEncounters 是 AllEncounters 过滤 RoomType==Boss 得来的，
+            //   剔干净就没有第二个候选），原版幕（只有 allMaps=true 才会进来）保持「追加」不动。
+            int dropped = 0;
+            if (isGuAct)
+            {
+                dropped = list.RemoveAll(x => x.RoomType == RoomType.Boss
+                                              && x is not GuZunzheBossEncounter);
+                // 兜底：万一剔空了（extra 全被过滤），退回原列表，绝不让 BOSS 池空掉
+                if (!list.Any(x => x.RoomType == RoomType.Boss)) { list = __result.ToList(); dropped = -1; }
+            }
             __result = list;
+
+            if (isGuAct && dropped != 0 && _loggedActs.Add(__instance.Id.ToString()))
+                Log.Info("[蛊界尊者] BOSS 池接管：" + __instance.Id + " 尊者 " + extra.Count
+                         + " 个，剔除本体 BOSS " + (dropped < 0 ? 0 : dropped) + " 个"
+                         + (dropped < 0 ? "（剔除后为空，已退回本体列表）" : "（本幕 BOSS 必为尊者）"));
         }
         catch (Exception ex)
         {
