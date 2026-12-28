@@ -1,4 +1,4 @@
-// 蛊界·十大尊者专属怪物（第 25 轮，用户需求）。
+﻿// 蛊界·十大尊者专属怪物（第 25 轮，用户需求）。
 //
 // 需求原话：「参考赛尔号模组…怪物的意图代码，尤其是 BOSS 精灵王、谱尼、索伦森的，
 //   …全部怪物的意图，出招，代码，机制施加状态，做出我们模组的专属怪物十大尊者意图出招」
@@ -63,8 +63,11 @@ public abstract class GuZunzheMonsterBase : MonsterModel
     ///   路径直接指过去会抛异常 → 回退错误占位图（比现在还差）。
     ///   故改由 GuZunzheHandDrawn.cs 里 patch CreateVisuals，用代码构建视觉节点，本行保持借骨骼不变，
     ///   同时它还是 AssetPaths 的预载目标，手绘不可用时就是完整回退路径。
+    /// ★R1157（2026-12-28）：路径前过一道骨骼名守卫。本体 128 个真场景里没有的名字
+    ///   （kaiser_crab / the_kin / stabbot 三个实测不存在）会让本体静默回退 osty 占位 ——
+    ///   玩家看到的就是「我们的怪变成奥提斯」。四个池子（尊者/赛尔54/人物/荒兽）都走这条 VisualsPath，改一处全池生效。
     /// </summary>
-    protected override string VisualsPath => SceneHelper.GetScenePath("creature_visuals/" + SpineScene);
+    protected override string VisualsPath => SceneHelper.GetScenePath("creature_visuals/" + GuSceneGuard.Resolve(SpineScene));
 
     /// <summary>
     /// ★自己写动画状态机，不直接用 MonsterModel.GenerateAnimator 的默认实现。
