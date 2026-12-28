@@ -94,8 +94,18 @@ Write-Output ("新提交: " + $newSha.Substring(0,7))
 
 if ($NoPush) { Write-Output "按 -NoPush 要求，未推送。"; exit 0 }
 
-& $Git push | ForEach-Object { Write-Output $_ }
-if ($LASTEXITCODE -ne 0) { throw "推送失败，见上方输出（SSH 问题先跑 ssh -T git@gitee.com）" }
+# 本机常见情形：本地分支 master、远端主线叫 main，裸 git push 会报
+# 「The upstream branch of your current branch does not match」→ 必须显式写 HEAD:<远端分支>
+$track = (& $Git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($track)) {
+    & $Git push -u origin HEAD | ForEach-Object { Write-Output $_ }
+    $remoteBranch = (& $Git rev-parse --abbrev-ref HEAD).Trim()
+} else {
+    $track = $track.Trim()
+    $remoteBranch = $track.Substring($track.IndexOf('/') + 1)
+    & $Git push origin ("HEAD:" + $remoteBranch) | ForEach-Object { Write-Output $_ }
+}
+if ($LASTEXITCODE -ne 0) { throw "推送失败，见上方输出（分支名不一致就用 git push origin HEAD:<远端分支>；SSH 问题先跑 ssh -T git@gitee.com）" }
 
 $remoteSha = (& $Git ls-remote --heads origin main) -split "\s+" | Select-Object -First 1
 if ($remoteSha -eq $newSha) {

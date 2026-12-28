@@ -200,6 +200,10 @@ bash .../提交推送.sh -r /path/to/repo -m "chore: 说明"
 ```
 已在本机临时仓实测：`--check` 正常、`-m` 提交成功、缺 `-m` 时被拦（exit 2）。
 
+**两个脚本都内建分支推导**（2026-12-28 实测踩到）：本机暂存仓常是本地分支 `master` 跟踪远端 `main`，裸 `git push` 会报 `fatal: The upstream branch of your current branch does not match the name of your current branch`。脚本现在先读 `@{u}` 取远端分支名，再发 `git push origin HEAD:<远端分支>`；无上游时才 `push -u origin HEAD`。手动推同样写法：`git push origin HEAD:main`。
+
+**GitHub 的 HTTPS 推送会偶发 502 / 长时间无输出**（同一条 `ls-remote` 重试第三次就能通）：脚本报推送失败时先原样重跑一次，别急着改配置；本机 `git` 不在 PATH 里（`(Get-Command git).Source` 报 not recognized），走 `Start-Process` 时必须写全路径 `C:\Program Files\Git\cmd\git.exe`。
+
 ## 14. GitHub 上传（2026-12-28 全流程实测，含两个真坑）
 
 ### 14.1 已有仓库（勿重复建）

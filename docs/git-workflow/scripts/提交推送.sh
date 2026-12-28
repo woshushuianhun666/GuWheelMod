@@ -75,10 +75,18 @@ echo "新提交: ${NEW:0:7}"
 
 if [ "$NOPUSH" = "1" ]; then echo "按 --no-push 要求，未推送。"; exit 0; fi
 
-"$GIT" push || { echo "推送失败（SSH 问题先跑 ssh -T git@gitee.com）" >&2; exit 1; }
-REMOTE="$("$GIT" ls-remote --heads origin main | awk '{print $1}' | head -1)"
+# 本地分支常叫 master、远端主线叫 main，裸 git push 会报「upstream branch does not match」
+TRACK="$("$GIT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)"
+if [ -z "$TRACK" ]; then
+  "$GIT" push -u origin HEAD || { echo "推送失败（SSH 问题先跑 ssh -T git@gitee.com）" >&2; exit 1; }
+  RB="$("$GIT" rev-parse --abbrev-ref HEAD)"
+else
+  RB="${TRACK#origin/}"
+  "$GIT" push origin "HEAD:$RB" || { echo "推送失败（分支名不一致就用 git push origin HEAD:<远端分支>；SSH 问题先跑 ssh -T git@gitee.com）" >&2; exit 1; }
+fi
+REMOTE="$("$GIT" ls-remote --heads origin "$RB" | awk '{print $1}' | head -1)"
 if [ "$REMOTE" = "$NEW" ]; then
-  echo "推送校验通过：远端 main = $REMOTE"
+  echo "推送校验通过：远端 $RB = $REMOTE"
 else
   echo "警告：远端 $REMOTE 与本地 $NEW 不一致，请人工核对"
 fi
