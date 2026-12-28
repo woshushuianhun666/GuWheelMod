@@ -171,6 +171,10 @@ public static class GuWheelModInitializer
         //   只挂 ActModel.GenerateAllEncounters 的 Postfix（往列表追加），
         //   内部有重入闸门 + try/catch + 幂等判断，不碰选角界面与模型枚举，归第 1 组。
         "GuZunzheEncounterPatch",
+        // ★R1165（2026-12-28）：敌人名字条兜底 + 取证。
+        //   本体名字条只认 `Creature.Name`（→ Monster.Title → monsters/<Entry>.name），
+        //   取到空串或原始键时名字条就是空的；本补丁只改返回值、只打一行日志，不碰布局/可见性，归第 1 组。
+        "GuMonsterNameFallbackPatch",
         // ★2026-11-30 第47轮：**遗物栏整理（折叠隐藏 + 排序）**，参考工坊 RelicFold(3747600443)
         //   与 DixieRelicSort(3779056963)。用户需求：「参考遗物折叠隐藏 MOD 的代码，为我们模组也制作这个功能」。
         //   七个补丁全在 UI 层：零模型枚举、零数值、不读 Description、不碰选角渲染路径 ⇒ 归第 1 组。
