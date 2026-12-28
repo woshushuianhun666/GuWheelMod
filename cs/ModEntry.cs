@@ -317,6 +317,11 @@ public static class GuWheelModInitializer
         //   MaxAscension/PreferredAscension 砍回 10（日志 6 条 exceeds allowed (10), clamping），
         //   BeginRunLocally 再拿 10 去 Min。取角色统计时把上限放到 30（开关关则不动）。
         "GuAscCapStatsGetterPatch",
+        // ★R1161（2026-12-28）：BeginRunLocally 的 Min 正面拦截。
+        //   实测 godot2026-12-28T21.01.05.log：面板点到 30（L11373-11376 preferred 29/30），
+        //   进局仍是 Ascension: 10（L11383）—— 那一刻角色统计 MaxAscension 已回落到 10。
+        //   Prefix 在方法体前把选中档位写进该角色 MaxAscension，Min 两侧对齐 ⇒ 进局即 30。
+        "GuAscCapBeginRunLocalPatch",
         // ★R1115（2026-12-27）：多人局共享上限 StartRunLobby.UpdateMaxSharedAscension。
         //   原版取 Players.Min(各自 MaxMultiplayerAscension)，单人链的补丁完全覆盖不到，
         //   所以多人房选 30 也会回到 10。Postfix 在全员模组端时抬到 30 并还原房主档位。
@@ -664,6 +669,9 @@ public static class GuWheelModInitializer
         // ★R936 追加：天意 / 人意 两件遗物的 buff 分派（全走同一份发放代码）。
         "GuSanYuanCardPlayedPatch","GuSanYuanRoomEnteredPatch",
         "GuSanYuanRewardTakenPatch","GuSanYuanPotionProcuredPatch",
+        // R1153：开战保底挂「天意/人意」BUFF（事件房没有战斗态，选完岔当场不会有图标，靠这条在开战时补上）。
+        // 不登记 = allow.Contains 判 false = 静默 skip，BUFF 永远不会出现（E-987 同型坑）。
+        "GuSanYuanCombatStartPatch",
         // ★R966（2026-12-25）：三元问道**立绘**兜底。事件本身早就能抽到（godot.log 21101
         //   「必读触发：本局第一次事件已替换为三元问道」），但 res://images/events/gu_three_paths_event.png
         //   不在包里 ⇒ 预加载失败 ⇒ NEventLayout.InitializeVisuals 抛 AssetLoadException

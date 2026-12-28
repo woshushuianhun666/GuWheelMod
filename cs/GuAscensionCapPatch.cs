@@ -282,6 +282,62 @@ internal static class GuAscCapStatsGetterPatch
 }
 
 /// <summary>
+/// ⑨ R1161（2026-12-28）：**进局最后一道 Min 的正面拦截**。
+///
+/// 用户实测取证（godot2026-12-28T21.01.05.log）：
+///   L11373〜11376 `Setting preferred Ascension for CHARACTER.SILENT to 29 / 30`
+///   —— 面板右箭头一路点到 30，lobby.Ascension 也确实被 SetAscensionInternal(30) 写成 30；
+///   L11379 `Local player 1 is ready`；
+///   L11383 `Embarking on a singleplayer SILENT run. Ascension: 10`  ← 进局又变 10。
+///   ⇒ 唯一能把它从 30 变成 10 的就是 BeginRunLocally 里
+///     `Ascension = Math.Min(Ascension, GetOrCreateCharacterStats(角色).MaxAscension)`
+///     （StartRunLobby.cs:565-566），也就是说**那一刻角色统计的 MaxAscension 还是 10**。
+///   ③ 只在「读档 parse」时还原，玩家在选人界面存过一次档 / 换过一次角色之后，
+///   内存里的值会再次变成 10，③ 已经过期；⑥ 在「本来就已经是 30」时按设计直接 return（不打日志），
+///   所以日志里一条「进阶上限放开」都看不到 —— 不是没装，是走了早退分支。
+///
+/// 本补丁不再赌「统计对象什么时候被改回 10」，而是在 BeginRunLocally **方法体执行前**
+/// 直接把玩家选中的档位写进该角色的 MaxAscension（只抬不降，且不超过 GuDifficulty.MaxLevel），
+/// 于是方法体里那条 Min 左右相等，进局就是 30。
+/// 只处理单机非 Blitz（多人走 ⑧，Blitz 本体 5 阶不动）；开关关掉则完全不动。
+/// </summary>
+[HarmonyPatch(typeof(StartRunLobby), "BeginRunLocally")]
+internal static class GuAscCapBeginRunLocalPatch
+{
+    private static readonly HashSet<string> _logged = new(StringComparer.Ordinal);
+
+    private static void Prefix(StartRunLobby __instance)
+    {
+        try
+        {
+            if (!GuAscCap.On) return;
+            if (__instance == null) return;
+            if (__instance.GameMode == GameMode.Blitz) return;
+            if (__instance.NetService.Type != NetGameType.Singleplayer) return;
+            if (__instance.Players.Count == 0) return;
+            int want = __instance.Ascension;
+            if (want <= GuDifficulty.VanillaMax) return;      // 10 阶及以下本来就不会被砍
+            if (want > GuDifficulty.MaxLevel) want = GuDifficulty.MaxLevel;
+            var character = __instance.Players[0].character;
+            if (character is null) return;
+            var stats = SaveManager.Instance.Progress.GetOrCreateCharacterStats(character.Id);
+            if (stats is null) return;
+            int before = stats.MaxAscension;
+            if (before >= want) return;
+            stats.MaxAscension = want;
+            stats.PreferredAscension = want;
+            if (_logged.Add(character.Id.ToString()))
+                Log.Info("[蛊界难度] 进局拦截: " + character.Id + " MaxAscension " + before + "→" + want
+                         + "（BeginRunLocally 的 Min 已对齐，进局不再掉回 " + before + "）", 2);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("[蛊界难度] BeginRunLocally 拦截异常（放行本体）: " + ex.Message, 2);
+        }
+    }
+}
+
+/// <summary>
 /// ⑧ R1115：多人局共享上限（`StartRunLobby.UpdateMaxSharedAscension`）。
 ///   原版：`MaxAscension = Players.Min(p =&gt; p.maxStandardAscension)` —— 每个玩家带上来的
 ///   是**自己的** Progress.MaxMultiplayerAscension（存档里长期是 10），所以哪怕开关开着、
