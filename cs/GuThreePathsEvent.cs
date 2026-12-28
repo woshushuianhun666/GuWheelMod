@@ -23,7 +23,8 @@
 //     每场一次控制台加点 ＋ 自选牌/九牌九咒（符合「最无机制最无数值」的定位）。
 //
 // ── 三岔 ↔ 三件遗物 ──
-//     天意岔（HEAVEN）→ 天意侵蚀遗物 GuTianYiRelic  ＋ 8000 金币 ＋ 8000 仙元石，尊者 BOSS 不变
+//     天意岔（HEAVEN）→ 天意遗物 GuTianYiRelic ＋ 天意侵蚀遗物 GuTianYiShiRelic（2026-12-28 加）
+//                        ＋ 8000 金币 ＋ 8000 仙元石（改为里程碑发放），尊者 BOSS 不变
 //     人意岔（HUMAN） → 人意遗物     GuRenYiShiRelic    ＋ 尊者四重守护降到 HumanGuardLayers（=9）层
 //     本心岔（SELF）  → 人定胜天遗物 GuRenDingShengTianRelic（通常已持有，见上）＋ 自选牌/九牌九咒 ＋ 每场一次「加点」解锁
 //   天意 / 人意 两件已从初始遗物清单摘掉，只能从这里拿；人定胜天口径见上方 R1016 段。
@@ -317,7 +318,14 @@ public sealed class GuThreePathsEvent : EventModel
         // 且可反复触发。实现见 GuThreePathsPatches.GuThreePathsMilestonePatch。
         await GrantRelicAsync<GuTianYiRelic>("天意");
 
-        GD.Print("[蛊界三元] 选择「天意的星怒口牙」→ 坏结局：天意侵蚀已到手；"
+        // ★2026-12-28（用户明令）：天意岔**直接发放「天意侵蚀」遗物**（GuTianYiShiRelic，
+        //   每打出 1 张牌 +9 点天意侵蚀）。此前本岔只发「天意」（GuTianYiRelic），
+        //   注释里却把它误写成「天意侵蚀遗物」，两者不是同一件，玩家选完看不到天意侵蚀进包。
+        //   天意侵蚀本身是 Starter 初始遗物 ⇒ 通常已在身上，GrantRelicAsync 会判重跳过，
+        //   属幂等；这里补的是「选天意岔一定持有天意侵蚀」这条保障。
+        await GrantRelicAsync<GuTianYiShiRelic>("天意侵蚀");
+
+        GD.Print("[蛊界三元] 选择「天意的星怒口牙」→ 坏结局：天意 + 天意侵蚀已到手；"
                  + "金币 " + HeavenGold + " + 仙元石 " + HeavenXianYuanShi
                  + " 改为里程碑反复发放（每 " + CardsPerMilestone + " 张牌 / 每 "
                  + PointsPerMilestone + " 点天意或人意），尊者 BOSS 不变");

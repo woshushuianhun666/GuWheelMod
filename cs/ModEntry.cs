@@ -53,6 +53,11 @@ public static class GuWheelModInitializer
         //   挂 NSettingsTabManager._Ready Postfix，纯表现层、全程 try/catch、失败只记一行日志，
         //   漏登记 = allow.Contains 判 false = 皮肤调节页从未出现过（三端同源缺的正是本体这一端，E-924）。
         "GuSkinTabPatch",
+        // ★2026-12-28 R1148 补登（千问 R1145 新建 GuSkinPanelTab.cs，审计_补丁登记.ps1 报唯一真漏）：
+        //   本体设置界面第六个 tab「皮肤切换器」挂 NSettingsTabManager._Ready Postfix，把选人界面那份
+        //   真面板（SkinSwitcher.UI.SkinPanelHost）的折叠条挂进本体设置。纯表现层、全程 try/catch、
+        //   失败只记一行日志。漏登记 = allow.Contains 判 false = 该 tab 永不出现（同 R1059/E-924 同型坑）。
+        "GuSkinPanelTabPatch",
         // ★2026-12-20 R567 补登：战斗优化（贴图保活 + GC 延迟 + 帧统计，Hook AfterCombatStart/End，
         //   AssetCache.LoadAsset 反射观察，纯观测/保活，开关 user://gu_perf_off.txt）；食用怪物
         //   （Hook.AfterCombatEnd，尸体→食道道痕+随机遗物，开关 gu_eat_monster_off.txt）。
@@ -805,6 +810,17 @@ public static class GuWheelModInitializer
         // ★2026-12-27 R1072 新增（魅惑首落地）：GuCharmTurnPatch → Postfix Hook.AfterPlayerTurnStart，
         //   己方全属性 +3 / 敌方 −3 / 层数−1（层数=剩余回合），内部全 try/catch、只对持状态的玩家生效 ⇒ 归第 2 组。
         "GuCharmTurnPatch",
+        // ★R1150（2026-12-28，用户报「蛊界第二幕里没有我们的怪」取证所得）：荒兽池 / 人物池的
+        //   六条注入补丁从未登记进 Group1/Group2，也没走 PatchConcrete ⇒ allow.Contains 判 false
+        //   ⇒ 一次都没装（与 E-670/E-938 同一个坑，只是这次落在怪物池上）。表现就是：
+        //   荒兽 511 只、人物 475 只在启动期注册得漂漂亮亮，日志里却永远没有一行
+        //   「[荒兽池] 遭遇已并入 …」——因为 Fill() 根本没人调用。
+        //   六条都是 ActModel 三个 getter（AllEncounters / AllRegularEncounters / AllEliteEncounters）
+        //   的 Postfix，Fill() 内部：非蛊界幕原样返回、主开关关闭原样返回、单条异常只打一行 Warn
+        //   ⇒ 对原版幕零影响，归第 2 组。
+        //   ⚠ 不登记在这里 = 一次都不会装；登记后启动日志应出现「[遭遇注入] 在册 6/6」。
+        "GuBeastPatchAll","GuBeastPatchRegular","GuBeastPatchElite",
+        "GuPersonPatchAll","GuPersonPatchRegular","GuPersonPatchElite",
     };
 
     // ── 第 3 组：选角路径（初始遗物/助战面板/遗物池/无色注入/初始牌组/RitsuLib）──
@@ -958,6 +974,26 @@ public static class GuWheelModInitializer
                 Log.Info("GuWheelMod [诊断] 本组装载清单: " + string.Join(",", loaded));
             }
             catch (Exception ex) { Log.Error("[诊断] 列装载清单失败: " + ex.Message); }
+            // ★R1150：怪物池注入补丁在册自检（E-670/E-938 同类坑：带 [HarmonyPatch] 却不在 Group1/2
+            //   ⇒ 白名单静默 skip ⇒ 玩家进蛊界幕一个我方怪都抽不到，日志里还一句错都没有）。
+            //   这行只报「在不在册」，不证明「挂到了方法上」；真注入证据仍然是进幕后的
+            //   「[荒兽池] 遭遇已并入 …」或「0/3 可取 …」。
+            try
+            {
+                string[] need =
+                {
+                    "GuBeastPatchAll", "GuBeastPatchRegular", "GuBeastPatchElite",
+                    "GuPersonPatchAll", "GuPersonPatchRegular", "GuPersonPatchElite",
+                };
+                int have = 0;
+                var miss = new List<string>();
+                foreach (var n in need) { if (allow.Contains(n)) have++; else miss.Add(n); }
+                Log.Info(miss.Count == 0
+                    ? "[遭遇注入] 在册 " + have + "/" + need.Length + "（荒兽+人物六条全在，蛊界幕会注入）"
+                    : "[遭遇注入] ⚠ 只 在册 " + have + "/" + need.Length + "，缺 " + string.Join(",", miss)
+                      + " ⇒ 不会装，蛊界幕里抽不到我方怪");
+            }
+            catch (Exception ex) { Log.Warn("[遭遇注入] 在册自检失败: " + ex.Message); }
             // ★R1121b：图标补丁自检 —— 「装上了」不等于「装到了那个方法上」，也不等于「没被别人先手拦掉」。
             //   直接把 RelicModel.get_Icon 上的前缀清单（owner/优先级）打出来，一眼可判三件事：
             //   ①我们的前缀在不在；②ExampleMod 那份同功能前缀的优先级；③是否有更高优先级前缀会提前 return false。
