@@ -223,52 +223,82 @@ internal static class GuWanxiangFix
         }
         EnsureRows(MonsterPage);
 
-        var more = new Button();
+        var more = new VBoxContainer();
         body.AddChild(more);
+
+        // ── 分页条：上一页 / 第 x / N 页 / 下一页（用户按「下一页」的直觉来，不用「再显示」）──
+        var pageBar = new HBoxContainer();
+        var prev = new Button { Text = "◀ 上一页" };
+        var pageLbl = new Label { HorizontalAlignment = HorizontalAlignment.Center, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        var next = new Button { Text = "下一页 ▶" };
+        pageBar.AddChild(prev);
+        pageBar.AddChild(pageLbl);
+        pageBar.AddChild(next);
+        more.AddChild(pageBar);
+
+        var totalLbl = new Label();
+        more.AddChild(totalLbl);
 
         // ── 搜索去抖 200ms：敲字时不再每个字符重排一次 ──
         var debounce = new Timer { WaitTime = 0.2, OneShot = true, Autostart = false };
         body.AddChild(debounce);
 
         string filter = string.Empty;
-        int shownLimit = MonsterPage;
+        int page = 0;
+        var hits = new List<(string Name, string Id)>(MonsterPage);
 
-        void Render()
+        int RebuildHits()
         {
-            EnsureRows(Math.Min(shownLimit, Math.Max(MonsterPage, shownLimit)));
-
-            int total = 0, shown = 0;
+            hits.Clear();
             for (int i = 0; i < _monSnap.Count; i++)
             {
                 var row = _monSnap[i];
                 if (filter.Length != 0
                     && row.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0
                     && row.Id.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                total++;
-                if (shown >= shownLimit) continue;
-                EnsureRows(shown + 1);
-                var lb = rows[shown++];
+                hits.Add(row);
+            }
+            return hits.Count;
+        }
+
+        void Render()
+        {
+            int total = RebuildHits();
+            int pages = Math.Max(1, (total + MonsterPage - 1) / MonsterPage);
+            if (page >= pages) page = pages - 1;
+            if (page < 0) page = 0;
+
+            int start = page * MonsterPage;
+            EnsureRows(MonsterPage);
+            for (int i = 0; i < MonsterPage; i++)
+            {
+                var lb = rows[i];
+                int idx = start + i;
+                if (idx >= hits.Count) { lb.Visible = false; continue; }
+                var row = hits[idx];
                 lb.Visible = true;
                 if (lb.Text != row.Name) lb.Text = row.Name;
                 if (lb.TooltipText != row.Id) lb.TooltipText = row.Id;
             }
-            for (int i = shown; i < rows.Count; i++) rows[i].Visible = false;   // 多余的行只隐藏，不销毁
 
-            more.Text = shownLimit >= total
-                ? "已全部显示（匹配 " + total + " 只）"
-                : "再显示 " + MonsterPage + " 只（已显示 " + shown + " / " + total + "）";
-            more.Disabled = shownLimit >= total;
+            prev.Disabled = page <= 0;
+            next.Disabled = page >= pages - 1;
+            pageLbl.Text = "第 " + (page + 1) + " / " + pages + " 页";
+            totalLbl.Text = filter.Length == 0
+                ? "共 " + total + " 只（每页 " + MonsterPage + " 只）"
+                : "匹配 " + total + " 只";
         }
 
+        prev.Pressed += () => { if (page > 0) { page--; Render(); } };
+        next.Pressed += () => { page++; Render(); };
         search.TextChanged += s =>
         {
             filter = (s ?? string.Empty).Trim();
-            shownLimit = MonsterPage;
+            page = 0;
             debounce.Stop();
             debounce.Start();
         };
         debounce.Timeout += () => Render();
-        more.Pressed += () => { shownLimit += MonsterPage; Render(); };
 
         toggle.Pressed += () =>
         {
@@ -347,11 +377,31 @@ internal static class GuWanxiangFix
                     }
                 }
             }
+            // ── 名单真正的来源：我方两张数据表（荒兽池 511 + 人物池 475），
+            //    ModelDb 里的 MonsterModel 只有几十只（荒兽/人物是按遭遇动态生成的，不注册成模型），
+            //    所以只扫 ModelDb 会显示「共 21 只」——这就是用户看到没有下一页按钮的原因。
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in _monSnap) seen.Add(r.Id);
+            int nb = 0, np = 0;
+            try
+            {
+                foreach (var b in GuBeastData.All)
+                    if (!string.IsNullOrWhiteSpace(b.Entry) && seen.Add(b.Entry)) { _monSnap.Add((b.Name, b.Entry)); nb++; }
+            }
+            catch (Exception ex) { Log.Warn("[蛊界·万象面板] 读荒兽池失败: " + ex.Message, 2); }
+            try
+            {
+                foreach (var p in GuPersonData.All)
+                    if (!string.IsNullOrWhiteSpace(p.Entry) && seen.Add(p.Entry)) { _monSnap.Add((p.Name, p.Entry)); np++; }
+            }
+            catch (Exception ex) { Log.Warn("[蛊界·万象面板] 读人物池失败: " + ex.Message, 2); }
+
             // 荒兽池按档位/编号排序，找人方便
             _monSnap.Sort((a, b) => string.CompareOrdinal(a.Id, b.Id));
             _mapBuilt = true;
             Log.Info("[蛊界·万象面板] 名字表已建：" + Names.Count + " 条；蛊界遭遇 " + OurEncounters.Count
-                     + " 场；蛊界怪物 " + OurMonsters.Count + " 只", 2);
+                     + " 场；蛊界怪物 " + _monSnap.Count + " 只（ModelDb " + OurMonsters.Count
+                     + " + 荒兽池 " + nb + " + 人物池 " + np + "）", 2);
         }
         catch (Exception ex)
         {
