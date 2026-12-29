@@ -79,6 +79,8 @@ public static class GuWheelModInitializer
         "GuZhanChangCombatEndPatch",
         "GuNianTouCardPlayedPatch",
         "GuNianTouCombatEndPatch",
+        // ★R1197g：耐久层接线（GuChongNaiJiu.Enabled 默认 false ⇒ 接上但不改手感）
+        "GuChongNaiJiuCardPlayedPatch",
         // ★2026-12-20 R579：怪物名运行时注入（54 修士 + 10 尊者 + 古人/蛊化兽）。
         //   修「怪物名字显示成 TIAN_3914 这种代码/英文」：走 LocTable.MergeWith，不动 pck；
         //   开场再注入一次，覆盖切语言重建表的情况。内部全 try/catch，归第 1 组。
@@ -326,6 +328,9 @@ public static class GuWheelModInitializer
         "GuAscCapIncrementSinglePatch","GuAscCapIncrementMultiPatch",
         "GuAscCapPanelPatch",
         "GuAscCapCharStatsClampPatch",
+        // ★R1211（2026-12-29）：选角后大厅档位取证 + 补齐（本体
+        //   SetSingleplayerAscensionAfterCharacterChanged 之后打真值，并把被压低的档位补回）。
+        "GuAscCapSelectDiagnosePatch",
         // ★R1114（2026-12-27）：进局前的 Min(Ascension, MaxAscension) 闸门。
         //   用户实测「面板选进阶 30，进局与左上角头像都是 10」，根因是存档读取把
         //   MaxAscension/PreferredAscension 砍回 10（日志 6 条 exceeds allowed (10), clamping），
@@ -872,6 +877,23 @@ public static class GuWheelModInitializer
         catch (Exception ex) { Log.Error("[GuWheelMod] 单独恢复 " + typeName + " 失败: " + ex.Message); }
     }
 
+    /// <summary>
+    /// 白名单自证：某个补丁类是否登记进了 Group1/Group2/Group3。
+    /// 给界务合同用 —— 「层已就绪、未接线」这种状态从此能被自检当场判出来，
+    /// 不用靠人去 grep（E-670/E-880 同类坑）。
+    /// </summary>
+    public static bool IsPatchRegistered(string patchClassName)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(patchClassName)) return false;
+            if (Group1 != null && Group1.Contains(patchClassName)) return true;
+            if (Group2 != null && Group2.Contains(patchClassName)) return true;
+            return false;
+        }
+        catch { return false; }
+    }
+
     public static void Initialize()
     {
         try
@@ -946,6 +968,9 @@ public static class GuWheelModInitializer
             catch (Exception kq) { Log.Info("[打磨] 自检失败: " + kq.Message); }
             try { Log.Info(GuZhenRenWujiGuzhenrenChar.GuZhanChang.SelfTest()); }
             catch (Exception zc) { Log.Info("[战场] 自检失败: " + zc.Message); }
+            // ★R1197k：界务三开关（战场/耐久/道痕MC口径）从 gu_settings.json 灌进系统；默认全关。
+            try { GuZhenRenWujiGuzhenrenChar.GuJieWuConfig.Apply(); }
+            catch (Exception jc) { Log.Info("[界务配置] 灌入失败（保持默认关）: " + jc.Message); }
             // ★R1195：合同自检 —— 把 40 条口径数字变成会报警的断言（改常量就会 FAIL）。
             try { Log.Info(GuZhenRenWujiGuzhenrenChar.GuJieWuContract.Run()); }
             catch (Exception ct) { Log.Info("[界务合同] 自检失败: " + ct.Message); }

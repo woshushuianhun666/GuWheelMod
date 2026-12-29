@@ -85,13 +85,18 @@ internal static class GuAscCapGetMaxAllowedPatch
             // Blitz 模式保持本体口径（5），不跟着放大 —— 混战节奏快，多级无意义且会崩自定义平衡。
             if (gameMode == GameMode.Blitz) return;
             if (__result >= GuDifficulty.MaxLevel) return;
+            int old = __result;
             __result = GuDifficulty.MaxLevel;
+            if (_logged.Add(gameMode.ToString()))
+                Log.Info("[蛊界难度] GetMaxAllowed 补丁已生效: " + gameMode + " " + old + "→" + __result, 2);
         }
         catch (Exception ex)
         {
             Log.Warn("[蛊界难度] GetMaxAllowed 补丁异常: " + ex.Message, 2);
         }
     }
+
+    private static readonly HashSet<string> _logged = new(StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -174,48 +179,77 @@ internal static class GuAscCapIncrementMultiPatch
 [HarmonyPatch(typeof(ProgressState), "ClampCharacterStatsFields")]
 internal static class GuAscCapCharStatsClampPatch
 {
-    // 读档反序列化 = 单线程，但保险起见用 ThreadStatic。
-    [ThreadStatic] private static int _savedMax;
-    [ThreadStatic] private static int _savedPreferred;
-    [ThreadStatic] private static bool _active;
-    /// <summary>已打过「读档还原」日志的角色（每进程每个角色一次，防刷屏）。</summary>
-    private static readonly HashSet<string> _restoreLogged = new(StringComparer.Ordinal);
+    /// <summary>已打过一次「读档放过 30」日志的角色（每进程每角色一次，防刷屏）。</summary>
+    private static readonly HashSet<string> _logged = new(StringComparer.Ordinal);
+    private static bool _selfCheck;
 
-    private static void Prefix(CharacterStats stats)
+    /// <summary>
+    /// R1211（2026-12-29）改法：**照赛尔号 mod 的做法整体接管**（`return false` 跳过原方法），
+    /// 不再「存原值 → 跑原方法 → 写回」。
+    /// 旧写回法的两个实证毛病：
+    ///  ① 每次启动照样刷一屏 `MaxAscension (30) exceeds allowed (10), clamping`（用户日志 L 有多条），
+    ///     玩家看到就等于「进阶又被砍回 10」；
+    ///  ② 与 GuAscKeepClampPatch 两个补丁叠在同一个方法上（都是 Prefix 存值 + Postfix 写回），
+    ///     执行顺序一变就互相抵消 —— R1201 装了却「读档校验已放过」只出现 4 次、其余 35 条依旧 clamping。
+    /// 现在只留一条路：自己按 0~MaxLevel(30) 夹一遍，然后把原方法整段跳过。原方法里的其它字段
+    /// 合法性校验逐条照抄（负数归零），只有 10 换成 30 —— 与赛尔号 mod ClampCharacterStatsFieldsPatch 同构。
+    /// </summary>
+    private static bool Prefix(CharacterStats stats)
     {
         try
         {
-            if (!GuAscCap.On) { _active = false; return; }   // ★R1086 开关
-            _savedMax = stats.MaxAscension;
-            _savedPreferred = stats.PreferredAscension;
-            _active = true;
-        }
-        catch { _active = false; }
-    }
+            if (!GuAscCap.On) return true;      // 开关关＝完全交回本体（上限 10）
+            if (stats is null) return true;
 
-    private static void Postfix(CharacterStats stats)
-    {
-        try
-        {
-            if (!_active) return;
-            _active = false;
-            // 只恢复「原本合法（≤20）却被原逻辑砍成 10」的值；超界的脏值不救。
-            if (_savedMax > stats.MaxAscension && _savedMax <= GuDifficulty.MaxLevel)
+            ClampModeStats(stats.StandardStats);
+            ClampModeStats(stats.StandardStatsMultiplayer);
+            ClampModeStats(stats.BlitzStats);
+            ClampModeStats(stats.BlitzStatsMultiplayer);
+            ClampModeStats(stats.DreadStats);
+            ClampModeStats(stats.DreadStatsMultiplayer);
+
+            if (stats.BestSingleplayerDreadWinStreakThisVersion < 0) stats.BestSingleplayerDreadWinStreakThisVersion = 0;
+            if (stats.BestSingleplayerDreadWinStreakOldVersion < 0) stats.BestSingleplayerDreadWinStreakOldVersion = 0;
+            if (stats.CurrentSingleplayerDreadWinStreak < 0) stats.CurrentSingleplayerDreadWinStreak = 0;
+            if (stats.BestMultiplayerDreadWinStreakThisVersion < 0) stats.BestMultiplayerDreadWinStreakThisVersion = 0;
+            if (stats.BestMultiplayerDreadWinStreakOldVersion < 0) stats.BestMultiplayerDreadWinStreakOldVersion = 0;
+            if (stats.CurrentMultiplayerDreadWinStreak < 0) stats.CurrentMultiplayerDreadWinStreak = 0;
+            if (stats.Playtime < 0) stats.Playtime = 0L;
+
+            int before = stats.MaxAscension;
+            if (stats.MaxAscension < 0) stats.MaxAscension = 0;
+            if (stats.MaxAscension > GuDifficulty.MaxLevel) stats.MaxAscension = GuDifficulty.MaxLevel;
+            if (stats.PreferredAscension < 0) stats.PreferredAscension = 0;
+            if (stats.PreferredAscension > GuDifficulty.MaxLevel) stats.PreferredAscension = GuDifficulty.MaxLevel;
+            if (stats.HighestAscensionWon < 0) stats.HighestAscensionWon = 0;
+            if (stats.HighestAscensionWon > GuDifficulty.MaxLevel) stats.HighestAscensionWon = GuDifficulty.MaxLevel;
+
+            string id = stats.Id?.ToString() ?? "?";
+            if (!_selfCheck)
             {
-                stats.MaxAscension = _savedMax;
-                if (_restoreLogged.Add(stats.Id?.ToString() ?? "?"))
-                    Log.Info("[蛊界难度] 读档还原本命上限: " + (stats.Id?.ToString() ?? "?")
-                             + " MaxAscension " + GuDifficulty.VanillaMax + "→" + _savedMax, 2);
+                _selfCheck = true;
+                Log.Info("[蛊界难度] 读档放开补丁已生效（整体接管 ClampCharacterStatsFields，上限 "
+                         + GuDifficulty.MaxLevel + "）", 2);
             }
-            if (_savedPreferred > stats.PreferredAscension && _savedPreferred <= GuDifficulty.MaxLevel)
-            {
-                stats.PreferredAscension = _savedPreferred;
-            }
+            if (before > GuDifficulty.VanillaMax && _logged.Add(id))
+                Log.Info("[蛊界难度] 读档放过进阶上限: " + id + " Max=" + stats.MaxAscension
+                         + " / Preferred=" + stats.PreferredAscension, 2);
+            return false;   // 原方法整段跳过
         }
         catch (Exception ex)
         {
-            Log.Warn("[蛊界难度] ClampCharacterStatsFields 还原异常: " + ex.Message, 2);
+            Log.Warn("[蛊界难度] ClampCharacterStatsFields 接管异常，交回原方法: " + ex.Message, 2);
+            return true;
         }
+    }
+
+    private static void ClampModeStats(MegaCrit.Sts2.Core.Saves.CharacterModeStats stats)
+    {
+        if (stats.FastestWinTime < -1) stats.FastestWinTime = -1L;
+        if (stats.TotalWins < 0) stats.TotalWins = 0;
+        if (stats.TotalLosses < 0) stats.TotalLosses = 0;
+        if (stats.BestWinStreak < 0) stats.BestWinStreak = 0L;
+        if (stats.CurrentWinStreak < 0) stats.CurrentWinStreak = 0L;
     }
 }
 
@@ -240,13 +274,18 @@ internal static class GuAscCapPanelPatch
             if (!GuAscCap.On) return;    // ★R1086 开关
             if (maxAscension <= 5) return;          // Blitz / 未解锁 保持原样
             if (maxAscension >= GuDifficulty.MaxLevel) return;
+            int old = maxAscension;
             maxAscension = GuDifficulty.MaxLevel;
+            if (_logged.Add("panel"))
+                Log.Info("[蛊界难度] 选角面板上限补丁已生效: " + old + "→" + maxAscension, 2);
         }
         catch (Exception ex)
         {
             Log.Warn("[蛊界难度] 面板上限补丁异常: " + ex.Message, 2);
         }
     }
+
+    private static readonly HashSet<string> _logged = new(StringComparer.Ordinal);
 }
 /// <summary>
 /// ⑥ 进局前的最后一道闸：`StartRunLobby.BeginRunLocally` 会做
@@ -333,6 +372,26 @@ internal static class GuAscCapBeginRunLocalPatch
         catch (Exception ex)
         {
             Log.Warn("[蛊界难度] BeginRunLocally 拦截异常（放行本体）: " + ex.Message, 2);
+        }
+    }
+
+    /// <summary>
+    /// R1211：本体跑完 BeginRunLocally 后，把「最终写进 run 的档位」打出来 —— 这一行就是
+    /// 「选 30 进局却是 10」的终审证据。若 Ascension 仍 &lt; 玩家所选，说明还有别的闸没排掉。
+    /// </summary>
+    private static void Postfix(StartRunLobby __instance)
+    {
+        try
+        {
+            if (__instance == null) return;
+            Log.Info("[蛊界难度] 进局终值: 模式=" + __instance.GameMode
+                     + " Ascension=" + __instance.Ascension
+                     + " MaxAscension=" + __instance.MaxAscension
+                     + " 玩家数=" + __instance.Players.Count, 2);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("[蛊界难度] 进局终值日志异常: " + ex.Message, 2);
         }
     }
 }
@@ -430,5 +489,65 @@ internal static class GuAscCapSharedMpPatch
     {
         var m = AccessTools.Method(typeof(StartRunLobby), "SetAscensionInternal");
         m?.Invoke(lobby, new object[] { value, sync });
+    }
+}
+
+/// <summary>
+/// ⑩ R1211（2026-12-29）：**选角后大厅档位取证 + 补齐**。
+///
+/// 本体 `StartRunLobby.SetSingleplayerAscensionAfterCharacterChanged(charId)` 是「玩家选完角色 →
+/// 面板与大厅拿到档位」的唯一入口，本体自己会打
+///   `{charId} ascension set to preferred: {Ascension}`
+/// 用户日志里这一行从来没出现过，说明要么没走到这个方法，要么本体的 Info 被日志级别过滤掉。
+/// 本补丁在它跑完之后把三个真实数字打出来（本体口径不可见 ⇒ 我们自己造证据）：
+///   lobby.MaxAscension / lobby.Ascension / 该角色 stats.MaxAscension / PreferredAscension
+/// 并在「存档里明明 30、大厅却被压到 10」时把大厅补回 30（只抬不降，且不超过 MaxLevel），
+/// 免得玩家每次都要重开一把才知道到底哪一格被砍。
+/// 单机非 Blitz 限定；开关关掉完全不动。
+/// </summary>
+[HarmonyPatch(typeof(StartRunLobby), "SetSingleplayerAscensionAfterCharacterChanged")]
+internal static class GuAscCapSelectDiagnosePatch
+{
+    private static readonly HashSet<string> _logged = new(StringComparer.Ordinal);
+
+    private static void Postfix(StartRunLobby __instance, ModelId characterId)
+    {
+        try
+        {
+            if (!GuAscCap.On) return;
+            if (__instance == null) return;
+            if (__instance.GameMode == GameMode.Blitz || __instance.GameMode == GameMode.Dread) return;
+            if (__instance.NetService.Type != NetGameType.Singleplayer) return;
+
+            var stats = SaveManager.Instance.Progress.GetOrCreateCharacterStats(characterId);
+            int sMax = stats?.MaxAscension ?? -1;
+            int sPref = stats?.PreferredAscension ?? -1;
+
+            bool fixedIt = false;
+            int want = Math.Min(Math.Max(sPref, 0), sMax > 0 ? sMax : 0);
+            if (sMax >= GuDifficulty.VanillaMax && __instance.MaxAscension < sMax)
+            {
+                var setter = AccessTools.PropertySetter(typeof(StartRunLobby), "MaxAscension");
+                setter?.Invoke(__instance, new object[] { sMax });
+                fixedIt = true;
+            }
+            if (want > __instance.Ascension && want <= (sMax > 0 ? sMax : want))
+            {
+                var m = AccessTools.Method(typeof(StartRunLobby), "SetAscensionInternal");
+                m?.Invoke(__instance, new object[] { want, true });
+                fixedIt = true;
+            }
+
+            if (_logged.Add(characterId + (fixedIt ? "#fix" : "")))
+                Log.Info("[蛊界难度] 选角后档位: " + characterId
+                         + " lobby.Max=" + __instance.MaxAscension
+                         + " lobby.Asc=" + __instance.Ascension
+                         + " stats.Max=" + sMax + " stats.Pref=" + sPref
+                         + (fixedIt ? "  → 已补回" : ""), 2);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("[蛊界难度] 选角后档位取证异常: " + ex.Message, 2);
+        }
     }
 }
