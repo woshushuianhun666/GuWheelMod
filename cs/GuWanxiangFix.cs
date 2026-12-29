@@ -1,20 +1,19 @@
-// ── 蛊界万象面板：把「敌人遭遇 / 事件房间」两页的英文常量名换成中文名，并把我们 14 幕的遭遇补进去 ──
-// 轮次：R1201（2026-12-29）
+// ── 蛊界万象面板：敌人遭遇 / 事件房间 两页换成中文名；补「蛊界遭遇」与「蛊界怪物」两节 ──
+// 轮次：R1203（2026-12-29，接 R1202）
 //
-// 【问题（用户截图 + 反编译取证）】
-//   GuWanxiang.UI.WanxiangPanel.BuildEnemies  L3332：UiKit.B(Id.Entry, …) —— 按钮文字直接用原始 id
-//   GuWanxiang.UI.WanxiangPanel.BuildRooms    L3399：同样用 Id.Entry（事件页）
-//   而卡牌/遗物/药水/能力页都过了 NameFix.Of(title, id)，所以那几页是中文的。
-//   ⇒ 只有这两页「满屏 AEONGLASS_BOSS / GU_ZHEN_REN_EVENT_…」。
+// 【R1202 的实测结果（用户截图）】
+//   改名生效了一半：尊者那 10 条已经是中文（encounters.json 里确实有它们），
+//   但 62 条荒兽/人物/妖寿遭遇显示成 `encounters.GU_BEAST_ENCOUNTER_NORMAL.title`——
+//   因为 encounters.json 只有 10 个键，其余遭遇 LocString 不存在，Title 直接吐键名。
+//   ⇒ 名字必须走「本地化键存在性」判定 + 我方怪物中文名表兜底，不能只信 Title。
 //
-// 【第二个坑】BuildEnemies 的数据源是 ModelDb.AllEncounters，
-//   而 AllEncounters = Acts.SelectMany(act => act.Encounters) —— 只有本体那 4 幕。
-//   我们蛊界 14 幕不在 ModelDb.Acts 里，所以我们的遭遇一条都不出现。
-//   ⇒ 补一节「蛊界遭遇」，从 ModelDb.All 里筛我们自己的 EncounterModel。
+// 【为什么「就 72 个怪物」】那一页是**遭遇**(EncounterModel)，不是怪物(MonsterModel)：
+//   我们 72 场遭遇，每场 1~3 只怪；1000+ 是 MonsterModel 的总量。
+//   ⇒ 补一节「蛊界怪物」，把怪物逐只列出来（名字走我方表），让面板里能直接看到全量。
 //
-// 【做法】不动 GuWanxiang.dll（没有源码树，改了会随更新丢）：
-//   ①Postfix BuildEnemies / BuildRooms：把 root 里文字 == 已注册 id 的按钮改成中文名（tooltip 保留 id）
-//   ②BuildEnemies 之后追加「蛊界遭遇」分区，点一下走本体 RunManager.EnterRoomDebug 直接进那场战斗
+// 【做法】不改 GuWanxiang.dll（没有源码树）：
+//   ①Postfix BuildEnemies / BuildRooms：文字 == 已注册 id 的按钮改成中文名（tooltip 留 id）
+//   ②BuildEnemies 之后追加「蛊界遭遇」（可点直达）与「蛊界怪物」（全量名单）
 #nullable enable
 using System;
 using System.Collections.Generic;
@@ -22,6 +21,7 @@ using System.Reflection;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Models;
+using GuZhenRenWujiGuzhenrenChar;
 
 namespace GuWheelMod;
 
@@ -29,12 +29,15 @@ internal static class GuWanxiangFix
 {
     private const string PanelTypeName = "GuWanxiang.UI.WanxiangPanel";
     private const string HarmonyId = "guwheelmod.wanxiangfix";
-    private const string OurSection = "蛊界遭遇";
+    private const string SecEncounters = "蛊界遭遇";
+    private const string SecMonsters = "蛊界怪物";
 
     private static bool _applied;
     private static bool _mapBuilt;
     private static readonly Dictionary<string, string> Names = new(StringComparer.OrdinalIgnoreCase);
     private static readonly List<EncounterModel> OurEncounters = new();
+    private static readonly List<MonsterModel> OurMonsters = new();
+    private static Dictionary<string, string>? _beast;
 
     internal static void Apply()
     {
@@ -44,15 +47,12 @@ internal static class GuWanxiangFix
             var panel = FindType(PanelTypeName);
             if (panel is null)
             {
-                // 我们启动得比蛊界万象的程序集加载还早（实测：我们挂在分组补丁时装，日志里
-                // GuWanxiang 的 UI 是 L9418 才建）。不监听就别指望挂上——之前就是这样静默退出了。
                 WatchAssemblyLoad();
                 return;
             }
 
             var harmony = new Harmony(HarmonyId);
             int n = 0;
-
             var enemies = panel.GetMethod("BuildEnemies", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
             if (enemies != null)
             {
@@ -70,7 +70,7 @@ internal static class GuWanxiangFix
 
             _applied = n > 0;
             Log.Info("[蛊界·万象面板] 已接管蛊界万象的「敌人遭遇 / 事件房间」两页（补丁 " + n
-                     + " 处）：英文 id 换中文名，并补一节蛊界遭遇", 2);
+                     + " 处）：id 换中文名，并补蛊界遭遇/蛊界怪物两节", 2);
         }
         catch (Exception ex)
         {
@@ -85,12 +85,7 @@ internal static class GuWanxiangFix
         _watching = true;
         AppDomain.CurrentDomain.AssemblyLoad += (_, e) =>
         {
-            try
-            {
-                if (_applied) return;
-                if (FindType(PanelTypeName) is not null) Apply();
-            }
-            catch { }
+            try { if (!_applied && FindType(PanelTypeName) is not null) Apply(); } catch { }
         };
         Log.Info("[蛊界·万象面板] 蛊界万象程序集还没加载，已挂 AssemblyLoad 监听，加载后再补挂", 2);
     }
@@ -101,7 +96,7 @@ internal static class GuWanxiangFix
         {
             EnsureMap();
             RenameButtons(root);
-            AppendOurEncounters(root);
+            AppendSections(root);
         }
         catch (Exception ex)
         {
@@ -136,26 +131,46 @@ internal static class GuWanxiangFix
         foreach (var c in node.GetChildren()) RenameButtons(c);
     }
 
-    private static void AppendOurEncounters(Node root)
+    private static void AppendSections(Node root)
+    {
+        if (!HasText(root, SecEncounters)) AppendEncounterSection(root);
+        if (!HasText(root, SecMonsters)) AppendMonsterSection(root);
+    }
+
+    private static void AppendEncounterSection(Node root)
     {
         if (OurEncounters.Count == 0) return;
-        if (HasText(root, OurSection)) return;
-
         var box = new VBoxContainer();
-        box.AddChild(new Label { Text = OurSection + " · 我方 14 幕（共 " + OurEncounters.Count + " 场，点一下直接进）" });
+        box.AddChild(new Label { Text = SecEncounters + " · 我方 14 幕（共 " + OurEncounters.Count + " 场，点一下直接进）" });
         var grid = new GridContainer { Columns = 3 };
         foreach (var enc in OurEncounters)
         {
             var e = enc;
             string id = e.Id.Entry ?? "";
-            string label = LocalTitle(e);
-            var btn = new Button { Text = label.Length > 0 ? label : id, TooltipText = id };
+            var btn = new Button { Text = EncounterLabel(e), TooltipText = id };
             btn.Pressed += () => EnterEncounter(e);
             grid.AddChild(btn);
         }
         box.AddChild(grid);
         root.AddChild(box);
         Log.Info("[蛊界·万象面板] 敌人遭遇页已补入蛊界遭遇 " + OurEncounters.Count + " 场", 2);
+    }
+
+    /// <summary>1000+ 怪物逐只列名单（只展示不点击：单怪临时遭遇不在 ModelDb 里，硬造会脏注册表）。</summary>
+    private static void AppendMonsterSection(Node root)
+    {
+        if (OurMonsters.Count == 0) return;
+        var box = new VBoxContainer();
+        box.AddChild(new Label { Text = SecMonsters + " · 逐只名单（共 " + OurMonsters.Count + " 只，名字走我方中文名表）" });
+        var grid = new GridContainer { Columns = 4 };
+        foreach (var mon in OurMonsters)
+        {
+            string id = mon.Id.Entry ?? "";
+            grid.AddChild(new Label { Text = MonsterName(mon), TooltipText = id, MouseFilter = Control.MouseFilterEnum.Pass });
+        }
+        box.AddChild(grid);
+        root.AddChild(box);
+        Log.Info("[蛊界·万象面板] 敌人遭遇页已补入蛊界怪物名单 " + OurMonsters.Count + " 只", 2);
     }
 
     private static void EnterEncounter(EncounterModel enc)
@@ -188,7 +203,8 @@ internal static class GuWanxiangFix
         }
     }
 
-    /// <summary>id → 中文名表：从 ModelDb.All 的 EncounterModel / EventModel 取 Title；取不到就留空（保留 id）。</summary>
+    // ── 名字解析：本地化键存在性 → 我方怪物中文名表 → 原始 id ──
+
     private static void EnsureMap()
     {
         if (_mapBuilt) return;
@@ -197,16 +213,29 @@ internal static class GuWanxiangFix
             foreach (var m in ModelDb.All)
             {
                 if (m is null) continue;
-                bool isEnc = m is EncounterModel;
-                if (!isEnc && m is not EventModel) continue;
-                string id = ((AbstractModel)m).Id.Entry ?? "";
-                if (id.Length == 0) continue;
-                string zh = TitleOf(m);
-                if (zh.Length > 0) Names[id] = zh;
-                if (isEnc && IsOurEncounter((EncounterModel)m)) OurEncounters.Add((EncounterModel)m);
+                if (m is EncounterModel enc)
+                {
+                    string id = enc.Id.Entry ?? "";
+                    if (id.Length == 0) continue;
+                    Names[id] = EncounterLabel(enc);
+                    if (IsOurs(id, enc.GetType().Name)) OurEncounters.Add(enc);
+                }
+                else if (m is EventModel ev)
+                {
+                    string id = ev.Id.Entry ?? "";
+                    if (id.Length == 0) continue;
+                    Names[id] = LocName("events", id) ?? id;
+                }
+                else if (m is MonsterModel mon)
+                {
+                    string id = mon.Id.Entry ?? "";
+                    if (id.Length == 0) continue;
+                    if (IsOurs(id, mon.GetType().Name)) OurMonsters.Add(mon);
+                }
             }
             _mapBuilt = true;
-            Log.Info("[蛊界·万象面板] 名字表已建：" + Names.Count + " 条；蛊界遭遇 " + OurEncounters.Count + " 场", 2);
+            Log.Info("[蛊界·万象面板] 名字表已建：" + Names.Count + " 条；蛊界遭遇 " + OurEncounters.Count
+                     + " 场；蛊界怪物 " + OurMonsters.Count + " 只", 2);
         }
         catch (Exception ex)
         {
@@ -214,37 +243,97 @@ internal static class GuWanxiangFix
         }
     }
 
-    private static bool IsOurEncounter(EncounterModel e)
+    /// <summary>遭遇名：本地化键在就用它；不在就拼里面怪物的中文名（“双尾鼠”“双尾鼠 等 3 只”）。</summary>
+    private static string EncounterLabel(EncounterModel enc)
     {
-        string id = e.Id.Entry ?? string.Empty;
-        if (id.StartsWith("GU_", StringComparison.OrdinalIgnoreCase)) return true;
-        string? ns = e.GetType().Namespace;
-        if (ns != null && ns.StartsWith("Gu", StringComparison.Ordinal)) return true;
-        string n = e.GetType().Name;
-        return n.StartsWith("Gu", StringComparison.Ordinal) || n.Contains("Zunzhe", StringComparison.Ordinal);
+        string id = enc.Id.Entry ?? "";
+        string? loc = LocName("encounters", id);
+        if (loc != null) return loc;
+
+        try
+        {
+            var names = new List<string>();
+            foreach (var mon in enc.AllPossibleMonsters)
+            {
+                if (mon is null) continue;
+                names.Add(MonsterName(mon));
+                if (names.Count >= 2) break;
+            }
+            if (names.Count == 1) return names[0];
+            if (names.Count >= 2) return names[0] + " 等";
+        }
+        catch { }
+        return id;
     }
 
-    private static string LocalTitle(object model)
+    private static string MonsterName(MonsterModel mon)
     {
-        string t = TitleOf(model);
-        if (t.Length > 0) return t;
-        try { return ((AbstractModel)model).Id.Entry ?? ""; } catch { return ""; }
+        string id = mon.Id.Entry ?? "";
+        string cn = GuMonsterLoc.CnNameOf(id);
+        if (!string.IsNullOrWhiteSpace(cn)) return cn;
+
+        _beast ??= BuildBeastTable();
+        if (_beast.TryGetValue(id, out var v) && !string.IsNullOrWhiteSpace(v)) return v;
+
+        string? loc = LocName("monsters", id);
+        if (loc != null) return loc;
+        return id;
     }
 
-    private static string TitleOf(object model)
+    private static Dictionary<string, string> BuildBeastTable()
+    {
+        var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach ((string key, string name) in GuBeastLocTable.Entries)
+            {
+                string k = key.EndsWith(".name", StringComparison.OrdinalIgnoreCase) ? key.Substring(0, key.Length - 5) : key;
+                d[k] = name;
+            }
+        }
+        catch { }
+        return d;
+    }
+
+    /// <summary>只在键真的存在时返回文本；键不存在返回 null（本体的 Title 会吐键名，不能直接用）。</summary>
+    private static string? LocName(string table, string id)
     {
         try
         {
-            var p = model.GetType().GetProperty("Title", BindingFlags.Instance | BindingFlags.Public);
-            object? v = p?.GetValue(model);
-            if (v is null) return "";
-            var m = v.GetType().GetMethod("GetFormattedText", Type.EmptyTypes);
-            string s = m != null ? (m.Invoke(v, null) as string ?? "") : (v.ToString() ?? "");
-            s = s.Trim();
-            if (s.Contains("LocString") || s == "NOPE") return "";
+            var t = FindType("MegaCrit.Sts2.Core.Localization.LocString");
+            if (t is null) return null;
+            var exists = t.GetMethod("Exists", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string), typeof(string) }, null);
+            string key = table == "monsters" ? id + ".name" : id + ".title";
+            bool has = exists != null
+                ? (bool)(exists.Invoke(null, new object[] { table, key }) ?? false)
+                : true;
+            if (!has) return null;
+            var get = t.GetMethod("GetIfExists", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string), typeof(string) }, null);
+            object? ls = get?.Invoke(null, new object[] { table, key });
+            if (ls is null) return null;
+            var fmt = ls.GetType().GetMethod("GetFormattedText", Type.EmptyTypes);
+            string s = ((fmt?.Invoke(ls, null) as string) ?? "").Trim();
+            if (s.Length == 0 || LooksLikeKey(s)) return null;
             return s;
         }
-        catch { return ""; }
+        catch { return null; }
+    }
+
+    private static bool LooksLikeKey(string s)
+    {
+        if (s.Contains(".title") || s.Contains(".name") || s.Contains(".description")) return true;
+        if (s.StartsWith("encounters.", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("monsters.", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("events.", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s == "NOPE" || s.Contains("LocString")) return true;
+        return false;
+    }
+
+    private static bool IsOurs(string id, string typeName)
+    {
+        if (id.StartsWith("GU_", StringComparison.OrdinalIgnoreCase)) return true;
+        if (typeName.StartsWith("Gu", StringComparison.Ordinal)) return true;
+        return typeName.Contains("Zunzhe", StringComparison.Ordinal);
     }
 
     private static bool HasText(Node node, string needle)
