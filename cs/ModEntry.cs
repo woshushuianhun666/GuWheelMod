@@ -69,6 +69,16 @@ public static class GuWheelModInitializer
         //   不登记 = 被白名单静默 skip，22:00 前实测过一次进战斗却一行「自测」日志都没有，
         //   根因就是这里漏登（补丁类带 [HarmonyPatch] 但不在 Group1/2/3）。内部全 try/catch。
         "GuGzrPowSelfTestPatch",
+        // ★R1195c：战场领域乘数（Hook.ModifyDamage Postfix）。默认 Enabled=false 时第一行就 return，
+        //   但**带 [HarmonyPatch] 不登记就会被白名单静默 skip** —— 登记了才谈得上"开了就生效"。
+        "GuZhanChangDamagePatch",
+        // ★R1201：进阶 30 被读档校验夹回 10（Progress parse: MaxAscension (30) exceeds allowed (10), clamping）。
+        //   补丁类带 [HarmonyPatch] 不登记 = 被白名单静默 skip，登记了才生效。
+        "GuAscKeepClampPatch",
+        "GuZhanChangTurnPatch",
+        "GuZhanChangCombatEndPatch",
+        "GuNianTouCardPlayedPatch",
+        "GuNianTouCombatEndPatch",
         // ★2026-12-20 R579：怪物名运行时注入（54 修士 + 10 尊者 + 古人/蛊化兽）。
         //   修「怪物名字显示成 TIAN_3914 这种代码/英文」：走 LocTable.MergeWith，不动 pck；
         //   开场再注入一次，覆盖切语言重建表的情况。内部全 try/catch，归第 1 组。
@@ -920,6 +930,25 @@ public static class GuWheelModInitializer
             GuZhenRenWujiGuzhenrenChar.GuStartupClock.Mark("入口·p7 荒兽名+统计");
             try { GuZhenRenWujiGuzhenrenChar.GuBeastDiag.Run(); } catch (Exception be) { Log.Info("荒兽池诊断失败: " + be.Message); }
             GuZhenRenWujiGuzhenrenChar.GuStartupClock.Mark("入口·名字与自检注入完成");
+            // ★R1193：念头池 / 钻研（MC 口径）+ 道痕互斥乘除公式的自检。
+            //   只打印读数，不改状态、不挂 UI、不接管结算（Adopt 默认 false）；见 GuXiuLian.cs 文件头。
+            try { Log.Info(GuZhenRenWujiGuzhenrenChar.GuXiuLian.SelfTest()); }
+            catch (Exception xl) { Log.Info("[钻研·念头] 自检失败: " + xl.Message); }
+            // ★R1194：声望/令牌、委托、拍卖行三条 P1 系统的自检（纯逻辑，无 UI、无 pck、未装机）。
+            try { Log.Info(GuZhenRenWujiGuzhenrenChar.GuShengWang.SelfTest()); }
+            catch (Exception sw) { Log.Info("[声望] 自检失败: " + sw.Message); }
+            try { Log.Info(GuZhenRenWujiGuzhenrenChar.GuWeiTuo.SelfTest()); }
+            catch (Exception wt) { Log.Info("[委托] 自检失败: " + wt.Message); }
+            try { Log.Info(GuZhenRenWujiGuzhenrenChar.GuPaiMai.SelfTest()); }
+            catch (Exception pm) { Log.Info("[拍卖] 自检失败: " + pm.Message); }
+            // ★R1195：空窍打磨 / 战场杀招（纯公式）+ 界务面板（源码已就绪，未装机）。
+            try { Log.Info(GuZhenRenWujiGuzhenrenChar.GuKongQiaoMo.SelfTest()); }
+            catch (Exception kq) { Log.Info("[打磨] 自检失败: " + kq.Message); }
+            try { Log.Info(GuZhenRenWujiGuzhenrenChar.GuZhanChang.SelfTest()); }
+            catch (Exception zc) { Log.Info("[战场] 自检失败: " + zc.Message); }
+            // ★R1195：合同自检 —— 把 40 条口径数字变成会报警的断言（改常量就会 FAIL）。
+            try { Log.Info(GuZhenRenWujiGuzhenrenChar.GuJieWuContract.Run()); }
+            catch (Exception ct) { Log.Info("[界务合同] 自检失败: " + ct.Message); }
 
             if (RestoreGroup <= 0)
             {
@@ -954,6 +983,8 @@ public static class GuWheelModInitializer
             //   导致我们 14 幕的怪物、尊者、幕名一只都进不去。这里在启动期就把它的 Initialize 闸门接管，
             //   抛异常 → 静默跳过（没装控制台也走这条路，不会多一行错误）。
             try { GuWheelMod.GuConsoleBridge.Apply(); } catch (Exception cbe) { Log.Info("[蛊界·控制台桥] 启动期挂载异常: " + cbe.Message); }
+            // ★R1201：蛊界万象面板「敌人遭遇/事件房间」两页的英文 id → 中文名，并补一节我们 14 幕的蛊界遭遇。
+            try { GuWheelMod.GuWanxiangFix.Apply(); } catch (Exception wxe) { Log.Info("[蛊界·万象面板] 启动期挂载异常: " + wxe.Message); }
             GuZhenRenWujiGuzhenrenChar.GuStartupClock.Mark("分组补丁装完");
             // ★R997：天机层整树接线（表→运行时→桥→三志→日记→当场）。
             //   以前七层全是离线交付件，玩家一句都听不到；这里一次接上。
@@ -1260,6 +1291,12 @@ public static class GuWheelModInitializer
                 //   都不碰选角界面。
                 GuZhenRenWujiGuzhenrenChar.GuShiXingAttach.Attach(harmony);
                 Log.Info("GuWheelMod [单独恢复] 食道/星道归属接线（幽魂魔尊 / 星宿仙尊）已启用");
+                // ★2026-12-29 R1165：皮肤切换器面板补丁**启动即挂**。
+                //   现场：godot.log 10444 行「首次展开，全量建表耗时 54288 ms」，
+                //   而全文件没有一条 [蛊界][皮肤面板提速]/[分页] 日志 —— 因为用户点的是
+                //   SkinSwitcher 自带的选人界面面板，我们的补丁只在自家入口（浮窗/设置页内嵌）里装。
+                //   改为场景树逐帧探针，SkinSwitcher 一加载就把分页/局部刷新挂上（幂等）。
+                GuZhenRenWujiGuzhenrenChar.GuSkinPanelEarly.Attach();
                 // ★2026-12-27 R1069：战斗自愈守护。
                 //   现场：CARD.HU_QI 在 Hand 里但没登记进 CombatState ⇒ 出牌抛、结束回合清手牌也抛，
                 //   PlayCardAction 与回合循环整条 Task 死掉 ⇒ 卡悬空 + 点结束回合没反应。
