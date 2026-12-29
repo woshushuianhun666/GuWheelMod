@@ -331,6 +331,13 @@ public static class GuWheelModInitializer
         // ★R1211（2026-12-29）：选角后大厅档位取证 + 补齐（本体
         //   SetSingleplayerAscensionAfterCharacterChanged 之后打真值，并把被压低的档位补回）。
         "GuAscCapSelectDiagnosePatch",
+        // ★R1213（2026-12-29 21:34）：用户手选档位记忆 + preferred 守卫。
+        //   本体 SetAscensionInternal(sync) 每次都调 UpdatePreferredAscension 把 preferred 写成
+        //   「当前大厅档位」⇒「点满 30 → 换角色 → 换回来/直接开始」时 30 被 10 覆盖（21:27 日志实证）。
+        //   ① SyncAscensionChange Postfix 记下玩家真点过的值（按角色）；
+        //   ② UpdatePreferredAscension Prefix 写 preferred 前先把大厅档位补回记忆值（只抬不降）。
+        "GuAscCapSyncAscensionRecordPatch",
+        "GuAscCapPreferredGuardPatch",
         // ★R1114（2026-12-27）：进局前的 Min(Ascension, MaxAscension) 闸门。
         //   用户实测「面板选进阶 30，进局与左上角头像都是 10」，根因是存档读取把
         //   MaxAscension/PreferredAscension 砍回 10（日志 6 条 exceeds allowed (10), clamping），

@@ -352,22 +352,60 @@ internal static class GuAscCapBeginRunLocalPatch
             if (!GuAscCap.On) return;
             if (__instance == null) return;
             if (__instance.GameMode == GameMode.Blitz) return;
+            if (__instance.GameMode == GameMode.Dread) return;   // Dread 本体写死 10，暂不碰
             if (__instance.NetService.Type != NetGameType.Singleplayer) return;
             if (__instance.Players.Count == 0) return;
-            int want = __instance.Ascension;
-            if (want <= GuDifficulty.VanillaMax) return;      // 10 阶及以下本来就不会被砍
-            if (want > GuDifficulty.MaxLevel) want = GuDifficulty.MaxLevel;
             var character = __instance.Players[0].character;
             if (character is null) return;
             var stats = SaveManager.Instance.Progress.GetOrCreateCharacterStats(character.Id);
             if (stats is null) return;
-            int before = stats.MaxAscension;
-            if (before >= want) return;
-            stats.MaxAscension = want;
-            stats.PreferredAscension = want;
-            if (_logged.Add(character.Id.ToString()))
-                Log.Info("[蛊界难度] 进局拦截: " + character.Id + " MaxAscension " + before + "→" + want
-                         + "（BeginRunLocally 的 Min 已对齐，进局不再掉回 " + before + "）", 2);
+
+            string key = character.Id.ToString();
+            int pick = GuAscPick.Get(key);
+            int lobbyAscBefore = __instance.Ascension;
+            int lobbyMaxBefore = __instance.MaxAscension;
+            int statMaxBefore = stats.MaxAscension;
+            int statPrefBefore = stats.PreferredAscension;
+
+            // ① 上限：一律抬到 MaxLevel(30)。2026-12-29 21:27 日志实证：面板 Max ascension changed to 30，
+            //   但本方法体跑完 __instance.MaxAscension 仍是 10、stats.MaxAscension 也是 10 —— 说明
+            //   「角色统计的上限」在某处被按 10 重算过；这里不再赌它，进局前无条件抬一次。
+            if (stats.MaxAscension < GuDifficulty.MaxLevel) stats.MaxAscension = GuDifficulty.MaxLevel;
+            try
+            {
+                var maxSetter = AccessTools.PropertySetter(typeof(StartRunLobby), "MaxAscension");
+                maxSetter?.Invoke(__instance, new object[] { GuDifficulty.MaxLevel });
+            }
+            catch (Exception exMax)
+            {
+                Log.Warn("[蛊界难度] 进局抬大厅上限失败: " + exMax.Message, 2);
+            }
+
+            // ② 档位：用户在选角界面点过的值（GuAscPick 记录）优先，且不低于大厅当前值。
+            //   本体 BeginRunForAllPlayers → UpdatePreferredAscension 会把 preferred 写回当前 Asc，
+            //   所以「点了 30 → 换角色 → 换回来」时档位会被 10 覆盖；这里在进局前补回。
+            int want = Math.Max(pick, lobbyAscBefore);
+            if (want > GuDifficulty.MaxLevel) want = GuDifficulty.MaxLevel;
+            if (want > __instance.Ascension)
+            {
+                try
+                {
+                    var setter = AccessTools.Method(typeof(StartRunLobby), "SetAscensionInternal");
+                    setter?.Invoke(__instance, new object[] { want, false });
+                }
+                catch (Exception exAsc)
+                {
+                    Log.Warn("[蛊界难度] 进局补档位失败: " + exAsc.Message, 2);
+                }
+            }
+            if (stats.PreferredAscension < want) stats.PreferredAscension = want;
+
+            Log.Info("[蛊界难度] 进局强排: " + character.Id
+                     + " 大厅Asc " + lobbyAscBefore + "→" + __instance.Ascension
+                     + " / 大厅Max " + lobbyMaxBefore + "→" + __instance.MaxAscension
+                     + " / stats.Max " + statMaxBefore + "→" + stats.MaxAscension
+                     + " / stats.Pref " + statPrefBefore + "→" + stats.PreferredAscension
+                     + " / 记忆档位=" + pick, 2);
         }
         catch (Exception ex)
         {
@@ -522,16 +560,22 @@ internal static class GuAscCapSelectDiagnosePatch
             var stats = SaveManager.Instance.Progress.GetOrCreateCharacterStats(characterId);
             int sMax = stats?.MaxAscension ?? -1;
             int sPref = stats?.PreferredAscension ?? -1;
+            int pick = GuAscPick.Get(characterId.ToString());   // 用户在界面点过的最新手选档位
 
             bool fixedIt = false;
-            int want = Math.Min(Math.Max(sPref, 0), sMax > 0 ? sMax : 0);
+            // 目标档位：用户点过的值优先（>0 才算点过），否则用存档 preferred；都不能超过上限
+            int baseWant = pick > 0 ? pick : sPref;
+            int cap = Math.Max(sMax, __instance.MaxAscension);
+            if (cap <= 0) cap = GuDifficulty.MaxLevel;
+            int want = Math.Min(Math.Max(baseWant, 0), Math.Min(cap, GuDifficulty.MaxLevel));
+
             if (sMax >= GuDifficulty.VanillaMax && __instance.MaxAscension < sMax)
             {
                 var setter = AccessTools.PropertySetter(typeof(StartRunLobby), "MaxAscension");
                 setter?.Invoke(__instance, new object[] { sMax });
                 fixedIt = true;
             }
-            if (want > __instance.Ascension && want <= (sMax > 0 ? sMax : want))
+            if (want > __instance.Ascension && want <= GuDifficulty.MaxLevel)
             {
                 var m = AccessTools.Method(typeof(StartRunLobby), "SetAscensionInternal");
                 m?.Invoke(__instance, new object[] { want, true });
@@ -543,11 +587,119 @@ internal static class GuAscCapSelectDiagnosePatch
                          + " lobby.Max=" + __instance.MaxAscension
                          + " lobby.Asc=" + __instance.Ascension
                          + " stats.Max=" + sMax + " stats.Pref=" + sPref
+                         + " 记忆档位=" + pick
                          + (fixedIt ? "  → 已补回" : ""), 2);
         }
         catch (Exception ex)
         {
             Log.Warn("[蛊界难度] 选角后档位取证异常: " + ex.Message, 2);
+        }
+    }
+}
+
+/// <summary>
+/// ⑪ R1213（2026-12-29 21:34）：**用户手选档位记忆（按角色）**。
+///
+/// 为什么要记：本体 `StartRunLobby.SetAscensionInternal(asc, sync=true)` 每次都会调
+/// `UpdatePreferredAscension()`，把 preferred 直接写成「当前大厅档位」；而
+/// ① 换角色（`SetSingleplayerAscensionAfterCharacterChanged`）会把大厅档位换成新角色的 preferred；
+/// ② `BeginRunForAllPlayers` 开场前又调一次 `UpdatePreferredAscension()`。
+/// ⇒ 「点满 30 → 去看了别的角色 → 换回来 / 直接开始」这条最自然的路，30 会被 10 覆盖掉，
+///   用户看到的就是「面板明明能到 30，进局还是 10」（21:27 日志 L11054 点过 30、L11131 仍是 10）。
+/// 这里只做一件事：把玩家**在界面里真正点过**的那个值按角色记下来（内存级、进程内有效），
+/// 换角色与进局前用它把档位补回来。不做持久化 —— 存档里的 preferred 仍是本体的口径。
+/// </summary>
+internal static class GuAscPick
+{
+    private static readonly Dictionary<string, int> Picks = new(StringComparer.Ordinal);
+
+    internal static void Record(string? key, int value)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        if (value < 0) return;
+        if (value > GuDifficulty.MaxLevel) value = GuDifficulty.MaxLevel;
+        Picks[key!] = value;
+    }
+
+    internal static int Get(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return 0;
+        int v;
+        return Picks.TryGetValue(key!, out v) ? v : 0;
+    }
+}
+
+/// <summary>
+/// ⑪-1 记录：`StartRunLobby.SyncAscensionChange(int)` 是选角界面改档位的**唯一入口**
+/// （本体里它只被 UI 调用；内部走 SetAscensionInternal）。Postfix 记下用户这次点的值。
+/// </summary>
+[HarmonyPatch(typeof(StartRunLobby), "SyncAscensionChange")]
+internal static class GuAscCapSyncAscensionRecordPatch
+{
+    private static readonly HashSet<string> _logged = new(StringComparer.Ordinal);
+
+    private static void Postfix(StartRunLobby __instance, int ascension)
+    {
+        try
+        {
+            if (!GuAscCap.On) return;
+            if (__instance == null) return;
+            if (__instance.GameMode == GameMode.Blitz || __instance.GameMode == GameMode.Dread) return;
+            if (__instance.NetService.Type != NetGameType.Singleplayer) return;
+            if (__instance.Players.Count == 0) return;
+            var character = __instance.Players[0].character;
+            if (character is null) return;
+
+            string key = character.Id.ToString();
+            GuAscPick.Record(key, ascension);
+            if (_logged.Add(key + "=" + ascension))
+                Log.Info("[蛊界难度] 记忆用户档位: " + key + " = " + ascension, 2);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("[蛊界难度] 档位记录异常: " + ex.Message, 2);
+        }
+    }
+}
+
+/// <summary>
+/// ⑪-2 守卫：`UpdatePreferredAscension()` 会把 preferred 覆盖成「当前大厅档位」。
+/// Prefix 里先按记忆档位把大厅档位补回去，本体再写 preferred 时写的才是玩家真要的值。
+/// 只在「记忆值 > 当前大厅档位且不超过当前上限」时抬，绝不降 —— 玩家自己点小仍然是玩家自己的选择。
+/// 注意：这里用 `SetAscensionInternal(..., sync:false)`，它不会再回调 UpdatePreferredAscension，无递归。
+/// </summary>
+[HarmonyPatch(typeof(StartRunLobby), "UpdatePreferredAscension")]
+internal static class GuAscCapPreferredGuardPatch
+{
+    private static readonly HashSet<string> _logged = new(StringComparer.Ordinal);
+
+    private static void Prefix(StartRunLobby __instance)
+    {
+        try
+        {
+            if (!GuAscCap.On) return;
+            if (__instance == null) return;
+            if (__instance.GameMode == GameMode.Blitz || __instance.GameMode == GameMode.Dread) return;
+            if (__instance.NetService.Type != NetGameType.Singleplayer) return;
+            if (__instance.Players.Count == 0) return;
+            var character = __instance.Players[0].character;
+            if (character is null) return;
+
+            string key = character.Id.ToString();
+            int pick = GuAscPick.Get(key);
+            if (pick <= 0) return;
+            if (pick <= __instance.Ascension) return;                       // 已是玩家要的档位
+            if (__instance.MaxAscension < pick) return;                     // 上限不够就不硬塞
+            if (pick > GuDifficulty.MaxLevel) pick = GuDifficulty.MaxLevel;
+
+            var m = AccessTools.Method(typeof(StartRunLobby), "SetAscensionInternal");
+            m?.Invoke(__instance, new object[] { pick, false });
+            if (_logged.Add(key + "=" + pick))
+                Log.Info("[蛊界难度] 写 preferred 前补回档位: " + key + " → " + pick, 2);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("[蛊界难度] preferred 守卫异常: " + ex.Message, 2);
         }
     }
 }
