@@ -119,6 +119,7 @@ internal static class GuWanxiangFix
 
     private static void RenameButtons(Node node)
     {
+        if (node.HasMeta("gu_ours")) return;   // 我方注入的分区不再递归（省下上千节点遍历）
         if (node is Button btn)
         {
             string t = (btn.Text ?? string.Empty).Trim();
@@ -140,7 +141,13 @@ internal static class GuWanxiangFix
     private static void AppendEncounterSection(Node root)
     {
         if (OurEncounters.Count == 0) return;
+        if (_encBox is not null && GodotObject.IsInstanceValid(_encBox))
+        {
+            if (_encBox.GetParent() is null) root.AddChild(_encBox);
+            return;
+        }
         var box = new VBoxContainer();
+        box.SetMeta("gu_ours", true);
         box.AddChild(new Label { Text = SecEncounters + " · 我方 14 幕（共 " + OurEncounters.Count + " 场，点一下直接进）" });
         var grid = new GridContainer { Columns = 3 };
         foreach (var enc in OurEncounters)
@@ -153,24 +160,82 @@ internal static class GuWanxiangFix
         }
         box.AddChild(grid);
         root.AddChild(box);
+        _encBox = box;
         Log.Info("[蛊界·万象面板] 敌人遭遇页已补入蛊界遭遇 " + OurEncounters.Count + " 场", 2);
     }
 
-    /// <summary>1000+ 怪物逐只列名单（只展示不点击：单怪临时遭遇不在 ModelDb 里，硬造会脏注册表）。</summary>
+    // ── 蛊界怪物名单：1000+ 只不能一次铺满（会卡在 BuildEnemies 这一帧） ──
+    //   默认只画 200 条，带搜索框过滤，底部按钮每次再放 200 条；节点建好后缓存复用。
+    private const int MonsterPage = 200;
+    private static VBoxContainer? _encBox;
+    private static VBoxContainer? _monBox;
+
     private static void AppendMonsterSection(Node root)
     {
         if (OurMonsters.Count == 0) return;
-        var box = new VBoxContainer();
-        box.AddChild(new Label { Text = SecMonsters + " · 逐只名单（共 " + OurMonsters.Count + " 只，名字走我方中文名表）" });
-        var grid = new GridContainer { Columns = 4 };
-        foreach (var mon in OurMonsters)
+
+        if (_monBox is not null && GodotObject.IsInstanceValid(_monBox))
         {
-            string id = mon.Id.Entry ?? "";
-            grid.AddChild(new Label { Text = MonsterName(mon), TooltipText = id, MouseFilter = Control.MouseFilterEnum.Pass });
+            if (_monBox.GetParent() is null) root.AddChild(_monBox);
+            return;
         }
-        box.AddChild(grid);
+
+        var box = new VBoxContainer();
+        box.SetMeta("gu_ours", true);
+        box.AddChild(new Label { Text = SecMonsters + " · 逐只名单（共 " + OurMonsters.Count + " 只，名字走我方中文名表）" });
+
+        var search = new LineEdit
+        {
+            PlaceholderText = "搜名字或 ID，例如「鼠」「BS_0001」（留空看全部）",
+            ClearButtonEnabled = true,
+        };
+        box.AddChild(search);
+
+        var listBox = new VBoxContainer();
+        box.AddChild(listBox);
+
+        var more = new Button();
+        box.AddChild(more);
+
+        string filter = string.Empty;
+        int limit = MonsterPage;
+
+        void Render()
+        {
+            foreach (var c in listBox.GetChildren()) { listBox.RemoveChild(c); c.QueueFree(); }
+
+            var hit = new List<(string Name, string Id)>();
+            int total = 0;
+            foreach (var m in OurMonsters)
+            {
+                string id = m.Id.Entry ?? "";
+                string nm = MonsterName(m);
+                bool ok = filter.Length == 0
+                          || nm.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                          || id.Contains(filter, StringComparison.OrdinalIgnoreCase);
+                if (!ok) continue;
+                total++;
+                if (hit.Count < limit) hit.Add((nm, id));
+            }
+
+            var grid = new GridContainer { Columns = 4 };
+            foreach (var (nm, id) in hit)
+                grid.AddChild(new Label { Text = nm, TooltipText = id, MouseFilter = Control.MouseFilterEnum.Pass });
+            listBox.AddChild(grid);
+
+            more.Text = hit.Count >= total
+                ? "已全部显示（匹配 " + total + " 只）"
+                : "再显示 " + MonsterPage + " 只（已显示 " + hit.Count + " / " + total + "）";
+            more.Disabled = hit.Count >= total;
+        }
+
+        search.TextChanged += s => { filter = (s ?? string.Empty).Trim(); limit = MonsterPage; Render(); };
+        more.Pressed += () => { limit += MonsterPage; Render(); };
+
+        Render();
         root.AddChild(box);
-        Log.Info("[蛊界·万象面板] 敌人遭遇页已补入蛊界怪物名单 " + OurMonsters.Count + " 只", 2);
+        _monBox = box;
+        Log.Info("[蛊界·万象面板] 敌人遭遇页已补入蛊界怪物名单 " + OurMonsters.Count + " 只（首屏 " + MonsterPage + "，带搜索）", 2);
     }
 
     private static void EnterEncounter(EncounterModel enc)
