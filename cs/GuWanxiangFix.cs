@@ -207,41 +207,68 @@ internal static class GuWanxiangFix
         var listBox = new VBoxContainer();
         body.AddChild(listBox);
 
+        // ── 行节点池化：按需只加不删，搜索/翻页只改文本，不再 QueueFree 重建 ──
+        var grid = new GridContainer { Columns = 4 };
+        listBox.AddChild(grid);
+        var rows = new List<Label>(MonsterPage);
+
+        void EnsureRows(int need)
+        {
+            while (rows.Count < need)
+            {
+                var lb = new Label { Visible = false, MouseFilter = Control.MouseFilterEnum.Pass };
+                rows.Add(lb);
+                grid.AddChild(lb);
+            }
+        }
+        EnsureRows(MonsterPage);
+
         var more = new Button();
         body.AddChild(more);
 
+        // ── 搜索去抖 200ms：敲字时不再每个字符重排一次 ──
+        var debounce = new Timer { WaitTime = 0.2, OneShot = true, Autostart = false };
+        body.AddChild(debounce);
+
         string filter = string.Empty;
-        int limit = MonsterPage;
+        int shownLimit = MonsterPage;
 
         void Render()
         {
-            foreach (var c in listBox.GetChildren()) { listBox.RemoveChild(c); c.QueueFree(); }
+            EnsureRows(Math.Min(shownLimit, Math.Max(MonsterPage, shownLimit)));
 
-            var hit = new List<(string Name, string Id)>();
-            int total = 0;
-            for (int i = 0; i < _monSnap.Count; i++)     // 只读快照，索引与显示一一对应
+            int total = 0, shown = 0;
+            for (int i = 0; i < _monSnap.Count; i++)
             {
                 var row = _monSnap[i];
                 if (filter.Length != 0
                     && row.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0
                     && row.Id.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 total++;
-                if (hit.Count < limit) hit.Add(row);
+                if (shown >= shownLimit) continue;
+                EnsureRows(shown + 1);
+                var lb = rows[shown++];
+                lb.Visible = true;
+                if (lb.Text != row.Name) lb.Text = row.Name;
+                if (lb.TooltipText != row.Id) lb.TooltipText = row.Id;
             }
+            for (int i = shown; i < rows.Count; i++) rows[i].Visible = false;   // 多余的行只隐藏，不销毁
 
-            var grid = new GridContainer { Columns = 4 };
-            foreach (var row in hit)
-                grid.AddChild(new Label { Text = row.Name, TooltipText = row.Id, MouseFilter = Control.MouseFilterEnum.Pass });
-            listBox.AddChild(grid);
-
-            more.Text = hit.Count >= total
+            more.Text = shownLimit >= total
                 ? "已全部显示（匹配 " + total + " 只）"
-                : "再显示 " + MonsterPage + " 只（已显示 " + hit.Count + " / " + total + "）";
-            more.Disabled = hit.Count >= total;
+                : "再显示 " + MonsterPage + " 只（已显示 " + shown + " / " + total + "）";
+            more.Disabled = shownLimit >= total;
         }
 
-        search.TextChanged += s => { filter = (s ?? string.Empty).Trim(); limit = MonsterPage; Render(); };
-        more.Pressed += () => { limit += MonsterPage; Render(); };
+        search.TextChanged += s =>
+        {
+            filter = (s ?? string.Empty).Trim();
+            shownLimit = MonsterPage;
+            debounce.Stop();
+            debounce.Start();
+        };
+        debounce.Timeout += () => Render();
+        more.Pressed += () => { shownLimit += MonsterPage; Render(); };
 
         toggle.Pressed += () =>
         {
@@ -384,24 +411,36 @@ internal static class GuWanxiangFix
         return d;
     }
 
+    /// <summary>LocString 的反射入口只查一次（原来每取一个名字都要扫一遍全部程序集，1000 只怪就是 2000 次）。</summary>
+    private static Type? _locT;
+    private static MethodInfo? _locExists;
+    private static MethodInfo? _locGet;
+    private static MethodInfo? _locFmt;
+    private static bool _locProbed;
+
+    private static void ProbeLoc()
+    {
+        if (_locProbed) return;
+        _locProbed = true;
+        _locT = FindType("MegaCrit.Sts2.Core.Localization.LocString");
+        if (_locT is null) return;
+        _locExists = _locT.GetMethod("Exists", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string), typeof(string) }, null);
+        _locGet = _locT.GetMethod("GetIfExists", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string), typeof(string) }, null);
+        _locFmt = _locT.GetMethod("GetFormattedText", Type.EmptyTypes);
+    }
+
     /// <summary>只在键真的存在时返回文本；键不存在返回 null（本体的 Title 会吐键名，不能直接用）。</summary>
     private static string? LocName(string table, string id)
     {
         try
         {
-            var t = FindType("MegaCrit.Sts2.Core.Localization.LocString");
-            if (t is null) return null;
-            var exists = t.GetMethod("Exists", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string), typeof(string) }, null);
+            if (!_locProbed) ProbeLoc();
+            if (_locT is null || _locGet is null) return null;
             string key = table == "monsters" ? id + ".name" : id + ".title";
-            bool has = exists != null
-                ? (bool)(exists.Invoke(null, new object[] { table, key }) ?? false)
-                : true;
-            if (!has) return null;
-            var get = t.GetMethod("GetIfExists", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string), typeof(string) }, null);
-            object? ls = get?.Invoke(null, new object[] { table, key });
+            if (_locExists != null && !(bool)(_locExists.Invoke(null, new object[] { table, key }) ?? false)) return null;
+            object? ls = _locGet.Invoke(null, new object[] { table, key });
             if (ls is null) return null;
-            var fmt = ls.GetType().GetMethod("GetFormattedText", Type.EmptyTypes);
-            string s = ((fmt?.Invoke(ls, null) as string) ?? "").Trim();
+            string s = ((_locFmt?.Invoke(ls, null) as string) ?? "").Trim();
             if (s.Length == 0 || LooksLikeKey(s)) return null;
             return s;
         }
