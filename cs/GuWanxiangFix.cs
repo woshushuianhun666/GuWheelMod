@@ -164,11 +164,15 @@ internal static class GuWanxiangFix
         Log.Info("[蛊界·万象面板] 敌人遭遇页已补入蛊界遭遇 " + OurEncounters.Count + " 场", 2);
     }
 
-    // ── 蛊界怪物名单：1000+ 只不能一次铺满（会卡在 BuildEnemies 这一帧） ──
-    //   默认只画 200 条，带搜索框过滤，底部按钮每次再放 200 条；节点建好后缓存复用。
+    // ── 蛊界怪物名单（照皮肤切换器的两条优化成果搬过来） ──
+    //   ① 不自动展开：整页默认只挂一条折叠头，玩家点了才建表（SkinSwitcher 重面板那次就是自动展开把页面冻住）
+    //   ② 全量快照 + 同步重建：名字只在 EnsureMap 时算一次进 _monSnap，搜索只对快照做字符串包含，
+    //      不在每次按键时重跑上千次 LocString.Exists / GetFormattedText（SkinSwitcher 长下拉那次的坑正是边过滤边取数）
+    //   ③ 首屏 200 条 + 「再显示 200」分批，避免一帧造上千 Control
     private const int MonsterPage = 200;
     private static VBoxContainer? _encBox;
     private static VBoxContainer? _monBox;
+    private static readonly List<(string Name, string Id)> _monSnap = new();
 
     private static void AppendMonsterSection(Node root)
     {
@@ -182,20 +186,29 @@ internal static class GuWanxiangFix
 
         var box = new VBoxContainer();
         box.SetMeta("gu_ours", true);
-        box.AddChild(new Label { Text = SecMonsters + " · 逐只名单（共 " + OurMonsters.Count + " 只，名字走我方中文名表）" });
+
+        var toggle = new Button
+        {
+            Text = "▶ " + SecMonsters + " · 逐只名单（共 " + _monSnap.Count + " 只，点开看）",
+            TooltipText = "默认收起，点一下才建表——上千条一次性铺开会卡住这一帧",
+        };
+        box.AddChild(toggle);
+
+        var body = new VBoxContainer { Visible = false };
+        box.AddChild(body);
 
         var search = new LineEdit
         {
             PlaceholderText = "搜名字或 ID，例如「鼠」「BS_0001」（留空看全部）",
             ClearButtonEnabled = true,
         };
-        box.AddChild(search);
+        body.AddChild(search);
 
         var listBox = new VBoxContainer();
-        box.AddChild(listBox);
+        body.AddChild(listBox);
 
         var more = new Button();
-        box.AddChild(more);
+        body.AddChild(more);
 
         string filter = string.Empty;
         int limit = MonsterPage;
@@ -206,21 +219,19 @@ internal static class GuWanxiangFix
 
             var hit = new List<(string Name, string Id)>();
             int total = 0;
-            foreach (var m in OurMonsters)
+            for (int i = 0; i < _monSnap.Count; i++)     // 只读快照，索引与显示一一对应
             {
-                string id = m.Id.Entry ?? "";
-                string nm = MonsterName(m);
-                bool ok = filter.Length == 0
-                          || nm.Contains(filter, StringComparison.OrdinalIgnoreCase)
-                          || id.Contains(filter, StringComparison.OrdinalIgnoreCase);
-                if (!ok) continue;
+                var row = _monSnap[i];
+                if (filter.Length != 0
+                    && row.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0
+                    && row.Id.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 total++;
-                if (hit.Count < limit) hit.Add((nm, id));
+                if (hit.Count < limit) hit.Add(row);
             }
 
             var grid = new GridContainer { Columns = 4 };
-            foreach (var (nm, id) in hit)
-                grid.AddChild(new Label { Text = nm, TooltipText = id, MouseFilter = Control.MouseFilterEnum.Pass });
+            foreach (var row in hit)
+                grid.AddChild(new Label { Text = row.Name, TooltipText = row.Id, MouseFilter = Control.MouseFilterEnum.Pass });
             listBox.AddChild(grid);
 
             more.Text = hit.Count >= total
@@ -232,10 +243,17 @@ internal static class GuWanxiangFix
         search.TextChanged += s => { filter = (s ?? string.Empty).Trim(); limit = MonsterPage; Render(); };
         more.Pressed += () => { limit += MonsterPage; Render(); };
 
-        Render();
+        toggle.Pressed += () =>
+        {
+            body.Visible = !body.Visible;
+            toggle.Text = (body.Visible ? "▼ " : "▶ ") + SecMonsters + " · 逐只名单（共 " + _monSnap.Count + " 只）";
+            if (body.Visible) Render();
+        };
+
         root.AddChild(box);
         _monBox = box;
-        Log.Info("[蛊界·万象面板] 敌人遭遇页已补入蛊界怪物名单 " + OurMonsters.Count + " 只（首屏 " + MonsterPage + "，带搜索）", 2);
+        Log.Info("[蛊界·万象面板] 敌人遭遇页已补入折叠式蛊界怪物名单 " + _monSnap.Count
+                 + " 只（默认收起，展开后首屏 " + MonsterPage + "，带搜索）", 2);
     }
 
     private static void EnterEncounter(EncounterModel enc)
@@ -295,9 +313,15 @@ internal static class GuWanxiangFix
                 {
                     string id = mon.Id.Entry ?? "";
                     if (id.Length == 0) continue;
-                    if (IsOurs(id, mon.GetType().Name)) OurMonsters.Add(mon);
+                    if (IsOurs(id, mon.GetType().Name))
+                    {
+                        OurMonsters.Add(mon);
+                        _monSnap.Add((MonsterName(mon), id));   // 名字只在这里算一次，搜索只查这份快照
+                    }
                 }
             }
+            // 荒兽池按档位/编号排序，找人方便
+            _monSnap.Sort((a, b) => string.CompareOrdinal(a.Id, b.Id));
             _mapBuilt = true;
             Log.Info("[蛊界·万象面板] 名字表已建：" + Names.Count + " 条；蛊界遭遇 " + OurEncounters.Count
                      + " 场；蛊界怪物 " + OurMonsters.Count + " 只", 2);
